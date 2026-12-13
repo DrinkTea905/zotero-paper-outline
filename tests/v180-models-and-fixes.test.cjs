@@ -1195,3 +1195,137 @@ test("cleanSpaces 正确清理中文间及中英间多余空格并保留英文�
   const expected = "中文PDF复制文字2026年hello world结尾换行续接\n\n第二段含AI模型。";
   assert.equal(outline.cleanSpaces(input), expected);
 });
+
+// ═══════════════════════════════════════════════════════════════
+// 4. v1.8.2 提示词完善、真实模型名写入笔记、历史默认提示词平滑迁移
+// ═══════════════════════════════════════════════════════════════
+
+test("prefs.js 与 paperOutline.js 默认提示词严格一致，PAGE_INSTRUCTION 保留 rawTitle", () => {
+  const { outline } = loadPaperOutline();
+  const prefsSource = fs.readFileSync(path.join(ROOT, "prefs.js"), "utf8");
+  const prefValues = {};
+  const ctx = vm.createContext({
+    pref(key, val) {
+      prefValues[key] = val;
+    },
+  });
+  vm.runInContext(prefsSource, ctx, { filename: "prefs.js" });
+
+  assert.equal(prefValues["extensions.paperoutline.prompt"], outline.DEFAULT_PROMPT);
+  assert.equal(prefValues["extensions.paperoutline.summaryPrompt"], outline.SUMMARY_PROMPT);
+  assert.equal(outline.SUMMARY_PROMPT, outline.SUMMARY_PROMPT_PRESETS.humanities);
+  assert.match(outline.SUMMARY_PROMPT, /1000–1500 字/);
+  assert.match(outline.SUMMARY_PROMPT, /严格按照论文实际章节推进顺序/);
+  assert.match(outline.SUMMARY_PROMPT, /区分作者自身主张/);
+  assert.match(outline.PAGE_INSTRUCTION, /"rawTitle":"…"/);
+});
+
+test("整篇总结笔记顶部自动记录真实模型名（含响应 model 优先与 404 热切换）且保留去重标记", async () => {
+  const { outline } = loadPaperOutline({
+    prefs: {
+      provider: "moonshot",
+      providerConfigsMigrated: true,
+      "providerConfig.moonshot.apiKey": "kimi-secret",
+      "providerConfig.moonshot.model": "kimi-old",
+    },
+    request: async (method, _url, opts) => {
+      if (method === "GET") {
+        return {
+          responseText: JSON.stringify({ data: [{ id: "kimi-k2.6" }] }),
+        };
+      }
+      const body = JSON.parse(opts.body);
+      if (body.model === "kimi-old") {
+        const err = new Error("model not found");
+        err.xmlhttp = { status: 404, responseText: "model not found: kimi-old" };
+        throw err;
+      }
+      return {
+        responseText: JSON.stringify({
+          model: "kimi-k2.6-202611",
+          choices: [{ message: { content: "## 核心观点\n- **测试要点**" } }],
+        }),
+      };
+    },
+  });
+
+  const meta = {};
+  const item = { getField: () => "测试论文" };
+  const summary = await outline.generateSummary(item, null, {
+    fullText: "一、引言\n这是一篇学术论文的正文内容。",
+    meta,
+  });
+  assert.equal(summary, "## 核心观点\n- **测试要点**");
+  assert.equal(meta.model, "kimi-k2.6-202611");
+
+  const htmlWithModel = outline._renderSummaryNote("测试论文", summary, meta);
+  assert.ok(htmlWithModel.includes(outline.SUMMARY_MARKER));
+  assert.ok(htmlWithModel.includes("由 Paper Outline 生成 · 整篇总结 · 模型：kimi-k2.6-202611"));
+
+  // 未传模型名时保持向后兼容
+  const htmlWithoutModel = outline._renderSummaryNote("测试论文", summary);
+  assert.ok(htmlWithoutModel.includes(`<i>${outline.SUMMARY_MARKER}</i>`));
+  assert.doesNotMatch(htmlWithoutModel, /模型：/);
+});
+
+test("历史官方默认提示词在迁移与运行期自动升级到新版，用户自定义提示词绝不被覆盖", () => {
+  const legacyOutline =
+    '你是论文结构分析助手。请阅读给定的论文正文，输出层级化目录（table of contents）。为每个章节给出不超过 60 字的中文核心总结，提炼主要观点，可采用「总结了…，指出了…，讨论了…，强调了…」这类句式。只输出 JSON，格式严格为：{"outline":[{"level":1,"title":"章节标题","rawTitle":"原文精确标题","summary":"核心总结"}]}。level 表示层级（1 为一级标题，2 为二级，以此类推）。title 必须带序号前缀：优先保留原文的章节序号（如 一、二、、（一）（二）、1. 2.、(1)(2) 等）；若原文标题没有显式序号，按层级自动补全——一级用「一、二、三、…」，二级用「（一）（二）（三）…」，三级用「1. 2. 3. …」，四级用「(1)(2)(3)…」，同级按出现顺序连续编号。若原文章节标题是英文，title 请翻译成中文（序号保留），同时 rawTitle 必须保留原文中的精确英文标题（中文论文则 rawTitle 与原文标题一致）。不要输出 JSON 以外的任何文字。';
+  const legacySummary =
+    "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n1. 全文控制在 1000 字以内；\n2. 先点明论文的核心研究问题、研究对象与全文核心观点；\n3. 按论文行文逻辑分模块梳理，覆盖研究背景、制度沿革、核心论证、史料依据、结论与现实启示；\n4. 保留关键数据、典型案例、核心制度规则与重要学术观点；\n5. 使用分级标题+要点的结构化排版，逻辑清晰，重点信息加粗标注；\n6. 抓主干、不遗漏核心结论；宁可凝练也不要超过 1000 字。";
+
+  // 1) 老官方默认词自动迁移到新版
+  {
+    const { outline, prefs } = loadPaperOutline({
+      prefs: {
+        providerConfigsMigrated: true,
+        summaryPreset: "humanities",
+        prompt: legacyOutline,
+        summaryPrompt: legacySummary,
+      },
+    });
+    assert.equal(outline._resolveOutlinePrompt(), outline.DEFAULT_PROMPT);
+    assert.equal(outline._resolveSummaryPrompt(), outline.SUMMARY_PROMPT_PRESETS.humanities);
+
+    outline._migratePrefs();
+    assert.equal(prefs.prompt, outline.DEFAULT_PROMPT);
+    assert.equal(prefs.summaryPrompt, outline.SUMMARY_PROMPT_PRESETS.humanities);
+  }
+
+  // 2) 用户自定义提示词原样保留
+  {
+    const { outline, prefs } = loadPaperOutline({
+      prefs: {
+        providerConfigsMigrated: true,
+        summaryPreset: "humanities",
+        prompt: "我的专属目录提示词",
+        summaryPrompt: "我的专属总结提示词",
+      },
+    });
+    outline._migratePrefs();
+    assert.equal(prefs.prompt, "我的专属目录提示词");
+    assert.equal(prefs.summaryPrompt, "我的专属总结提示词");
+    assert.equal(outline._resolveOutlinePrompt(), "我的专属目录提示词");
+    assert.equal(outline._resolveSummaryPrompt(), "我的专属总结提示词");
+  }
+
+  // 3) 设置页加载旧官方默认词时自动刷新显示为新版
+  {
+    const { ui, elements, fullPrefs, outline } = loadPreferencesWithCore({
+      prefs: {
+        provider: "deepseek",
+        providerConfigsMigrated: true,
+        summaryPreset: "humanities",
+        prompt: legacyOutline,
+        summaryPrompt: legacySummary,
+      },
+    });
+    elements["paper-outline-outline-prompt"].value = legacyOutline;
+    elements["paper-outline-summary-prompt"].value = legacySummary;
+    ui.init();
+    assert.equal(elements["paper-outline-outline-prompt"].value, outline.DEFAULT_PROMPT);
+    assert.equal(elements["paper-outline-summary-prompt"].value, outline.SUMMARY_PROMPT_PRESETS.humanities);
+    assert.equal(fullPrefs["extensions.paperoutline.prompt"], outline.DEFAULT_PROMPT);
+    assert.equal(fullPrefs["extensions.paperoutline.summaryPrompt"], outline.SUMMARY_PROMPT_PRESETS.humanities);
+  }
+});

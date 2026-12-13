@@ -56,7 +56,7 @@
 
   const SUMMARY_PRESET_LABELS = {
     general: "通用学术",
-    humanities: "人文社科 / 法史（经典）",
+    humanities: "人文社科 / 法学（默认）",
     stem: "理工 / 实验实证",
     brief: "极简速览",
   };
@@ -861,10 +861,49 @@
 
     syncSummaryPresetUI() {
       const presetElement = byId("po-summary-preset");
-      if (!presetElement) return;
-      const stored = Zotero.Prefs.get("extensions.paperoutline.summaryPreset", true);
-      const selected = this.normalizeSummaryPreset(stored || presetElement.value || "humanities");
-      presetElement.value = selected;
+      const storedPreset = Zotero.Prefs.get("extensions.paperoutline.summaryPreset", true);
+      const selected = this.normalizeSummaryPreset(
+        storedPreset || (presetElement && presetElement.value) || "humanities"
+      );
+      if (presetElement) presetElement.value = selected;
+
+      const api = getCoreAPI();
+      if (!api) return;
+
+      const summaryPrompt = byId("paper-outline-summary-prompt");
+      if (summaryPrompt && !isElementFocused(summaryPrompt)) {
+        const storedSummary = String(
+          Zotero.Prefs.get("extensions.paperoutline.summaryPrompt", true) || summaryPrompt.value || ""
+        ).trim();
+        if (
+          !storedSummary ||
+          (typeof api._isLegacySummaryPrompt === "function" &&
+            api._isLegacySummaryPrompt(storedSummary))
+        ) {
+          const nextSummary = this.getSummaryPresetPrompt(selected);
+          if (nextSummary) {
+            summaryPrompt.value = nextSummary;
+            Zotero.Prefs.set("extensions.paperoutline.summaryPrompt", nextSummary, true);
+          }
+        }
+      }
+
+      const outlinePrompt = byId("paper-outline-outline-prompt");
+      if (outlinePrompt && !isElementFocused(outlinePrompt)) {
+        const storedOutline = String(
+          Zotero.Prefs.get("extensions.paperoutline.prompt", true) || outlinePrompt.value || ""
+        ).trim();
+        if (
+          !storedOutline ||
+          (typeof api._isLegacyOutlinePrompt === "function" &&
+            api._isLegacyOutlinePrompt(storedOutline))
+        ) {
+          if (api.DEFAULT_PROMPT) {
+            outlinePrompt.value = api.DEFAULT_PROMPT;
+            Zotero.Prefs.set("extensions.paperoutline.prompt", api.DEFAULT_PROMPT, true);
+          }
+        }
+      }
     },
 
     bindSummaryPreset() {

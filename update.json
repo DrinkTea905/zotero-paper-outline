@@ -3,9 +3,9 @@
     "paper-outline@example.com": {
       "updates": [
         {
-          "version": "1.8.1",
-          "update_link": "https://github.com/DrinkTea905/zotero-paper-outline/releases/download/v1.8.1/paper-outline-gpt.xpi",
-          "update_hash": "sha256:fd3d234266c92803f2c99d7bb461a8f458bd7e37236efafde8d4ca2a28ca6dea",
+          "version": "1.8.2",
+          "update_link": "https://github.com/DrinkTea905/zotero-paper-outline/releases/download/v1.8.2/paper-outline-gpt.xpi",
+          "update_hash": "sha256:f34ee7b711b7609685ebb4c8de906df9de713cc981ced5dbb1f14ef8b4ee3dc0",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",

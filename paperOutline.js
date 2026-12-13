@@ -162,6 +162,21 @@ var PaperOutline = {
       set("mineruTokenExpired", false);
       set("mineruExpiryReminderAt", "0");
     }
+
+    // 历史官方默认提示词平滑迁移：仅当用户偏好中保存的是旧版官方原样默认词时更新为新版；
+    // 用户自定义修改过的提示词一律保留，绝不覆盖。
+    const storedOutlinePrompt = String(get("prompt") || "").trim();
+    if (storedOutlinePrompt && this._isLegacyOutlinePrompt(storedOutlinePrompt)) {
+      set("prompt", this.DEFAULT_PROMPT);
+    }
+    const storedSummaryPrompt = String(get("summaryPrompt") || "").trim();
+    if (storedSummaryPrompt && this._isLegacySummaryPrompt(storedSummaryPrompt)) {
+      const presetKey = String(get("summaryPreset") || "humanities").trim() || "humanities";
+      const nextSummaryPrompt =
+        (this.SUMMARY_PROMPT_PRESETS && this.SUMMARY_PROMPT_PRESETS[presetKey]) ||
+        this.SUMMARY_PROMPT;
+      set("summaryPrompt", nextSummaryPrompt);
+    }
   },
 
   log(msg) {
@@ -176,8 +191,9 @@ var PaperOutline = {
 
   DEFAULT_PROMPT:
     "你是论文结构分析助手。请阅读给定的论文正文，输出层级化目录（table of contents）。" +
-    "为每个章节给出不超过 60 字的中文核心总结，提炼主要观点，" +
-    "可采用「总结了…，指出了…，讨论了…，强调了…」这类句式。" +
+    "仅收录正文章节标题，不要把论文总标题、作者信息、摘要、关键词、参考文献或致谢当成正文章节。" +
+    "为每个章节给出不超过 60 字的中文核心总结，直接写出该节的具体判断、论点或核心内容，" +
+    "避免「讨论了某问题的现状与不足」这类空泛概括。" +
     "只输出 JSON，格式严格为：" +
     '{"outline":[{"level":1,"title":"章节标题","rawTitle":"原文精确标题","summary":"核心总结"}]}。' +
     "level 表示层级（1 为一级标题，2 为二级，以此类推）。" +
@@ -186,48 +202,93 @@ var PaperOutline = {
     "三级用「1. 2. 3. …」，四级用「(1)(2)(3)…」，同级按出现顺序连续编号。" +
     "若原文章节标题是英文，title 请翻译成中文（序号保留），同时 rawTitle 必须保留原文中的精确英文标题（中文论文则 rawTitle 与原文标题一致）。不要输出 JSON 以外的任何文字。",
 
+  // 历史官方默认目录提示词（供老版本平滑升级识别，不覆盖用户自定义修改）
+  LEGACY_DEFAULT_PROMPTS: [
+    "你是论文结构分析助手。请阅读给定的论文正文，输出层级化目录（table of contents）。为每个章节给出不超过 60 字的中文核心总结，提炼主要观点，可采用「总结了…，指出了…，讨论了…，强调了…」这类句式。只输出 JSON，格式严格为：{\"outline\":[{\"level\":1,\"title\":\"章节标题\",\"summary\":\"核心总结\"}]}。level 表示层级（1 为一级标题，2 为二级，以此类推）。若原文章节标题是英文，title 请翻译成中文。不要输出 JSON 以外的任何文字。",
+    "你是论文结构分析助手。请阅读给定的论文正文，输出层级化目录（table of contents）。为每个章节给出不超过 60 字的中文核心总结，提炼主要观点，可采用「总结了…，指出了…，讨论了…，强调了…」这类句式。只输出 JSON，格式严格为：{\"outline\":[{\"level\":1,\"title\":\"章节标题\",\"summary\":\"核心总结\"}]}。level 表示层级（1 为一级标题，2 为二级，以此类推）。title 必须带序号前缀：优先保留原文的章节序号（如 一、二、、（一）（二）、1. 2.、(1)(2) 等）；若原文标题没有显式序号，按层级自动补全——一级用「一、二、三、…」，二级用「（一）（二）（三）…」，三级用「1. 2. 3. …」，四级用「(1)(2)(3)…」，同级按出现顺序连续编号。若原文章节标题是英文，title 请翻译成中文（序号保留）。不要输出 JSON 以外的任何文字。",
+    "你是论文结构分析助手。请阅读给定的论文正文，输出层级化目录（table of contents）。为每个章节给出不超过 60 字的中文核心总结，提炼主要观点，可采用「总结了…，指出了…，讨论了…，强调了…」这类句式。只输出 JSON，格式严格为：{\"outline\":[{\"level\":1,\"title\":\"章节标题\",\"rawTitle\":\"原文精确标题\",\"summary\":\"核心总结\"}]}。level 表示层级（1 为一级标题，2 为二级，以此类推）。title 必须带序号前缀：优先保留原文的章节序号（如 一、二、、（一）（二）、1. 2.、(1)(2) 等）；若原文标题没有显式序号，按层级自动补全——一级用「一、二、三、…」，二级用「（一）（二）（三）…」，三级用「1. 2. 3. …」，四级用「(1)(2)(3)…」，同级按出现顺序连续编号。若原文章节标题是英文，title 请翻译成中文（序号保留），同时 rawTitle 必须保留原文中的精确英文标题（中文论文则 rawTitle 与原文标题一致）。不要输出 JSON 以外的任何文字。",
+  ],
+
   // 整篇总结提示词（默认；设置里可改，清空回落到此）。AI 用 Markdown 输出，写入笔记时转 HTML。
   SUMMARY_PROMPT:
     "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，" +
     "不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n" +
-    "1. 全文控制在 1000 字以内；\n" +
-    "2. 先点明论文的核心研究问题、研究对象与全文核心观点；\n" +
-    "3. 按论文行文逻辑分模块梳理，覆盖研究背景、制度沿革、核心论证、史料依据、结论与现实启示；\n" +
-    "4. 保留关键数据、典型案例、核心制度规则与重要学术观点；\n" +
-    "5. 使用分级标题+要点的结构化排版，逻辑清晰，重点信息加粗标注；\n" +
-    "6. 抓主干、不遗漏核心结论；宁可凝练也不要超过 1000 字。",
+    "1. 全文控制在 1000–1500 字之间，凝练充实，不得遗漏核心论证与结论；\n" +
+    "2. 开头先用 2–3 句简明点明论文的核心研究问题、研究对象与全文核心观点；\n" +
+    "3. 严格按照论文实际章节推进顺序分模块梳理主体内容，贴合原文标题与行文脉络；将研究背景、制度或理论沿革、核心论证、法条/判例/史料/数据依据、结论与现实启示自然融入对应部分，原文未涉及的方面不必硬凑；\n" +
+    "4. 保留关键数据、典型案例、核心制度规则与重要学术观点，并明确区分作者自身主张与作者所评述或批评的既有观点；\n" +
+    "5. 仅依据给定正文总结，严禁补充原文未提及的事实、法条、数据或外部评价；\n" +
+    "6. 使用分级标题+要点的结构化 Markdown 排版，逻辑清晰，重点信息加粗标注。",
 
-  // 多学科整篇总结模板预设（humanities 保留原版 SUMMARY_PROMPT）
+  // 多学科整篇总结模板预设（humanities 为默认，与 SUMMARY_PROMPT 一致）
   SUMMARY_PROMPT_PRESETS: {
     general:
       "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，" +
       "不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n" +
-      "1. 全文控制在 1000 字以内；\n" +
-      "2. 先一句话概括研究问题、研究对象与核心论点；\n" +
-      "3. 分模块梳理：研究背景与文献脉络、理论框架与研究方法、核心发现与论证逻辑、主要结论、学术贡献与局限；\n" +
-      "4. 保留关键数据、代表性证据与核心概念定义；\n" +
-      "5. 使用分级标题+要点的结构化 Markdown 排版，重点信息加粗标注。",
+      "1. 全文控制在 1000–1500 字之间，凝练充实，不得遗漏核心发现与结论；\n" +
+      "2. 开头先用 2–3 句概括研究问题、研究对象与全文核心论点；\n" +
+      "3. 顺应论文实际行文与章节顺序分模块梳理主体内容，自然覆盖研究背景与文献脉络、理论框架或研究方法、核心论证与关键发现、主要结论与学术贡献（原文未涉及的方面不必硬凑）；\n" +
+      "4. 保留关键数据、代表性证据与核心概念定义，并明确区分作者自身观点与所引述或批评的既有研究；\n" +
+      "5. 仅依据给定正文总结，严禁编造原文未提及的数据、事实或外部评价；\n" +
+      "6. 使用分级标题+要点的结构化 Markdown 排版，逻辑清晰，重点信息加粗标注。",
     humanities:
       "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，" +
       "不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n" +
-      "1. 全文控制在 1000 字以内；\n" +
-      "2. 先点明论文的核心研究问题、研究对象与全文核心观点；\n" +
-      "3. 按论文行文逻辑分模块梳理，覆盖研究背景、制度沿革、核心论证、史料依据、结论与现实启示；\n" +
-      "4. 保留关键数据、典型案例、核心制度规则与重要学术观点；\n" +
-      "5. 使用分级标题+要点的结构化排版，逻辑清晰，重点信息加粗标注；\n" +
-      "6. 抓主干、不遗漏核心结论；宁可凝练也不要超过 1000 字。",
+      "1. 全文控制在 1000–1500 字之间，凝练充实，不得遗漏核心论证与结论；\n" +
+      "2. 开头先用 2–3 句简明点明论文的核心研究问题、研究对象与全文核心观点；\n" +
+      "3. 严格按照论文实际章节推进顺序分模块梳理主体内容，贴合原文标题与行文脉络；将研究背景、制度或理论沿革、核心论证、法条/判例/史料/数据依据、结论与现实启示自然融入对应部分，原文未涉及的方面不必硬凑；\n" +
+      "4. 保留关键数据、典型案例、核心制度规则与重要学术观点，并明确区分作者自身主张与作者所评述或批评的既有观点；\n" +
+      "5. 仅依据给定正文总结，严禁补充原文未提及的事实、法条、数据或外部评价；\n" +
+      "6. 使用分级标题+要点的结构化 Markdown 排版，逻辑清晰，重点信息加粗标注。",
     stem:
       "请总结这篇理工/实证研究论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，" +
       "不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n" +
-      "1. 全文控制在 1000 字以内；\n" +
-      "2. 分模块梳理：研究痛点与动机、核心方法/模型架构/实验设计、数据集与评估指标、主要量化结果与消融对比、结论与局限性；\n" +
-      "3. 准确保留关键指标数值、基线对比幅度、核心公式或机制原理；\n" +
-      "4. 使用分级标题+要点（必要时可用简洁表格）的结构化 Markdown 排版，重点指标加粗标注。",
+      "1. 全文控制在 1000–1500 字之间，提炼正文实质内容，不要只改写摘要；\n" +
+      "2. 开头先用 2–3 句点明研究痛点、核心方案与最关键的实证结论；\n" +
+      "3. 顺应论文行文顺序分模块梳理：研究动机与问题定义、核心方法/模型架构/实验设计、数据集与评估指标、主要量化结果与消融对比、结论与局限性（原文未涉及项不必硬凑）；\n" +
+      "4. 准确保留关键指标数值、基线对比幅度、核心公式或机制原理；仅依据给定正文总结，严禁编造数值或未出现的实验结论；\n" +
+      "5. 使用分级标题+要点（必要时可用简洁表格）的结构化 Markdown 排版，重点指标加粗标注。",
     brief:
       "请对这篇论文做极简速览总结（你的输出必须是简体中文）。直接输出正文，不要开场白，也不要复述标题。要求：\n" +
       "1. 全文控制在 400 字以内；\n" +
       "2. 按三部分输出：「## 一句话主旨」「## 核心论点（3–5 条）」「## 关键证据与结论」；\n" +
-      "3. 高度凝练、重点信息加粗，便于 30 秒内掌握全文主干。",
+      "3. 仅依据给定正文提炼，区分作者核心主张与所回应的既有观点，严禁编造原文未提及内容；\n" +
+      "4. 高度凝练、重点信息加粗，便于 30 秒内掌握全文主干。",
+  },
+
+  // 历史官方默认总结提示词（供老版本平滑升级识别，不覆盖用户自定义修改）
+  LEGACY_SUMMARY_PROMPTS: [
+    "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n1. 全文控制在 1000 字以内；\n2. 先点明论文的核心研究问题、研究对象与全文核心观点；\n3. 按论文行文逻辑分模块梳理，覆盖研究背景、制度沿革、核心论证、史料依据、结论与现实启示；\n4. 保留关键数据、典型案例、核心制度规则与重要学术观点；\n5. 使用分级标题+要点的结构化排版，逻辑清晰，重点信息加粗标注；\n6. 抓主干、不遗漏核心结论；宁可凝练也不要超过 1000 字。",
+    "请总结这篇学术论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n1. 全文控制在 1000 字以内；\n2. 先一句话概括研究问题、研究对象与核心论点；\n3. 分模块梳理：研究背景与文献脉络、理论框架与研究方法、核心发现与论证逻辑、主要结论、学术贡献与局限；\n4. 保留关键数据、代表性证据与核心概念定义；\n5. 使用分级标题+要点的结构化 Markdown 排版，重点信息加粗标注。",
+    "请总结这篇理工/实证研究论文的核心内容（你的输出必须是简体中文）。直接输出总结正文，不要任何开场白或客套话（例如「好的」「以下是……的总结」等），也不要复述论文标题。要求：\n1. 全文控制在 1000 字以内；\n2. 分模块梳理：研究痛点与动机、核心方法/模型架构/实验设计、数据集与评估指标、主要量化结果与消融对比、结论与局限性；\n3. 准确保留关键指标数值、基线对比幅度、核心公式或机制原理；\n4. 使用分级标题+要点（必要时可用简洁表格）的结构化 Markdown 排版，重点指标加粗标注。",
+    "请对这篇论文做极简速览总结（你的输出必须是简体中文）。直接输出正文，不要开场白，也不要复述标题。要求：\n1. 全文控制在 400 字以内；\n2. 按三部分输出：「## 一句话主旨」「## 核心论点（3–5 条）」「## 关键证据与结论」；\n3. 高度凝练、重点信息加粗，便于 30 秒内掌握全文主干。",
+  ],
+
+  _normalizePromptText(text) {
+    return String(text || "").replace(/\r\n?/g, "\n").trim();
+  },
+
+  _isLegacyOutlinePrompt(text) {
+    const norm = this._normalizePromptText(text);
+    if (!norm) return false;
+    return (this.LEGACY_DEFAULT_PROMPTS || []).some((p) => this._normalizePromptText(p) === norm);
+  },
+
+  _isLegacySummaryPrompt(text) {
+    const norm = this._normalizePromptText(text);
+    if (!norm) return false;
+    return (this.LEGACY_SUMMARY_PROMPTS || []).some((p) => this._normalizePromptText(p) === norm);
+  },
+
+  _resolveOutlinePrompt() {
+    const stored = this._normalizePromptText(
+      Zotero.Prefs.get("extensions.paperoutline.prompt", true)
+    );
+    if (!stored) return this.DEFAULT_PROMPT;
+    if (stored === this._normalizePromptText(this.DEFAULT_PROMPT) || this._isLegacyOutlinePrompt(stored)) {
+      return this.DEFAULT_PROMPT;
+    }
+    return stored;
   },
 
   // 未知模型继续使用旧版 60,000 字符的保守上限；已知模型按上下文窗口动态计算。
@@ -244,7 +305,7 @@ var PaperOutline = {
     "请在每个目录条目里额外输出一个整数字段 page，值＝该章节标题所在页码" +
     "（不要使用论文首页或前置“目录/目次”页里列出的页码；同一标题在目录页和正文均出现时，必须取正文标题真正开始的页面）" +
     "（取标题上方最近的「第 N 页」标记）。即每个条目形如 " +
-    '{"level":1,"title":"…","summary":"…","page":3}。',
+    '{"level":1,"title":"…","rawTitle":"…","summary":"…","page":3}。',
 
   // ── 菜单注册 ────────────────────────────────────────────
   // Zotero 8/9：用 Zotero.MenuManager.registerMenu（自动管理所有窗口）
@@ -1455,7 +1516,7 @@ var PaperOutline = {
     }
 
     // 系统提示：带页码标记时追加“标出每节起始页”的要求；并按设置控制识别层级深度
-    let sys = this.pref("prompt", this.DEFAULT_PROMPT);
+    let sys = this._resolveOutlinePrompt();
     if (opts.pagedText) sys += "\n\n" + this.PAGE_INSTRUCTION;
     const maxLevel = parseInt(this.pref("maxLevel", 0), 10) || 0;
     sys +=
@@ -2863,6 +2924,14 @@ var PaperOutline = {
       if (/^(?:kimi-k3|o[134](?:[-_]|$))/i.test(model)) delete payload.temperature;
       j = await this._postWithParamFallback(url, headers, payload);
     }
+    const resolvedModel =
+      (j && typeof j.model === "string" && j.model.trim()) || model || "";
+    if (opts.meta && typeof opts.meta === "object") {
+      opts.meta.provider = config.provider || "";
+      opts.meta.providerLabel = config.label || "";
+      opts.meta.requestedModel = model || "";
+      opts.meta.model = resolvedModel;
+    }
     const rawContent =
       (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) ||
       (j.message && j.message.content) ||
@@ -3903,17 +3972,25 @@ var PaperOutline = {
     const presetPrompt =
       (this.SUMMARY_PROMPT_PRESETS && this.SUMMARY_PROMPT_PRESETS[presetKey]) ||
       this.SUMMARY_PROMPT;
-    const stored = String(Zotero.Prefs.get("extensions.paperoutline.summaryPrompt", true) || "").trim();
+    const stored = this._normalizePromptText(
+      Zotero.Prefs.get("extensions.paperoutline.summaryPrompt", true)
+    );
     if (!stored) return presetPrompt;
-    // 若用户未手动改写（仍等于默认或任一内置预设），按当前选定的 summaryPreset 生效
-    const builtIns = Object.values(this.SUMMARY_PROMPT_PRESETS || {});
-    if (stored === this.SUMMARY_PROMPT || builtIns.includes(stored)) {
+    // 若用户未手动改写（仍等于默认、任一内置预设或历史官方默认词），按当前选定的 summaryPreset 生效
+    const builtIns = Object.values(this.SUMMARY_PROMPT_PRESETS || {}).map((p) =>
+      this._normalizePromptText(p)
+    );
+    if (
+      stored === this._normalizePromptText(this.SUMMARY_PROMPT) ||
+      builtIns.includes(stored) ||
+      this._isLegacySummaryPrompt(stored)
+    ) {
       return presetPrompt;
     }
     return stored;
   },
 
-  // 生成整篇总结文本（opts.fullText 已有则复用，避免重复抽取；opts.att 指定 PDF）
+  // 生成整篇总结文本（opts.fullText 已有则复用，避免重复抽取；opts.att 指定 PDF；opts.meta 接收实际执行模型信息）
   async generateSummary(item, onText, opts) {
     opts = opts || {};
     let full = opts.fullText;
@@ -3936,22 +4013,41 @@ var PaperOutline = {
     const maxChars = this._summaryInputLimit(config, sys, titlePrefix);
     const text = this._textForSummary(full, maxChars);
     if (onText) onText("AI 总结中…");
+    const callMeta = {};
     const out = await this.callAI(sys, titlePrefix + text, {
       json: false,
       task: "summary",
       config,
+      meta: callMeta,
     });
+    const finalModel = String(callMeta.model || config.model || "").trim();
+    const metaOut = {
+      provider: callMeta.provider || config.provider || "",
+      providerLabel: callMeta.providerLabel || config.label || "",
+      requestedModel: callMeta.requestedModel || config.model || "",
+      model: finalModel,
+    };
+    this._lastSummaryMeta = metaOut;
+    if (opts.meta && typeof opts.meta === "object") {
+      Object.assign(opts.meta, metaOut);
+    }
     const summary = String(out || "").trim();
     if (!summary) throw new Error("AI 未返回总结内容");
     return summary;
   },
 
-  // 拼装总结笔记 HTML（含 SUMMARY_MARKER 供去重识别）。总结正文走轻量 Markdown→HTML。
-  _renderSummaryNote(title, summary) {
+  // 拼装总结笔记 HTML（含 SUMMARY_MARKER 供去重识别，并可选记录实际模型名）。总结正文走轻量 Markdown→HTML。
+  _renderSummaryNote(title, summary, meta) {
     const esc = (s) => this._escapeHtml(s);
+    const modelName = String(
+      (meta && typeof meta === "object" ? meta.model : meta) || ""
+    ).trim();
+    const markerText = modelName
+      ? `${this.SUMMARY_MARKER} · 模型：${modelName}`
+      : this.SUMMARY_MARKER;
     return (
       `<h1>📝 ${esc(title)} — AI 总结</h1>` +
-      `<p style="color:#888"><i>${esc(this.SUMMARY_MARKER)}</i></p>` +
+      `<p style="color:#888"><i>${esc(markerText)}</i></p>` +
       this._mdToNoteHtml(summary)
     );
   },
@@ -4175,7 +4271,11 @@ var PaperOutline = {
     opts = opts || {};
     const existing = this._findSummaryNote(item);
     if (existing && !opts.force) return existing;
-    const html = this._renderSummaryNote(item.getField("title") || "未命名文献", summary);
+    const html = this._renderSummaryNote(
+      item.getField("title") || "未命名文献",
+      summary,
+      opts.meta || opts.model
+    );
     if (existing) {
       existing.setNote(html);
       await existing.saveTx();
@@ -4212,8 +4312,9 @@ var PaperOutline = {
         (item.getField("title") || "(无标题)").slice(0, 40) + " …"
       );
       try {
-        const summary = await this.generateSummary(item, (t) => line.setText(t));
-        await this._saveSummaryNote(item, summary, { force: true });
+        const meta = {};
+        const summary = await this.generateSummary(item, (t) => line.setText(t), { meta });
+        await this._saveSummaryNote(item, summary, { force: true, meta });
         line.setText("已写入总结笔记");
         line.setProgress(100);
         ok++;
@@ -4397,12 +4498,14 @@ var PaperOutline = {
     const did = [];
     if (needSummary && !this._shuttingDown) {
       try {
+        const meta = {};
         const summary = await this.generateSummary(item, null, {
           att,
           fullText: bundle.text,
           context: "auto",
+          meta,
         });
-        await this._saveSummaryNote(item, summary, {});
+        await this._saveSummaryNote(item, summary, { meta });
         did.push("总结");
       } catch (e) {
         this.log("auto summary " + item.key + ": " + e);
