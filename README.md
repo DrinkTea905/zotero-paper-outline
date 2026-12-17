@@ -34,6 +34,15 @@
 
 ---
 
+> **English Overview**
+>
+> **Paper Outline** is an open-source Zotero plugin (Zotero 7 / 8 / 9 / 10, MIT license) that turns imported PDFs into structured paper summaries and clickable, page-linked section outlines directly inside Zotero Reader.
+>
+> - **Auto & On-Demand Processing**: Runs automatically when papers are added to Zotero, or manually from the item menu and reader sidebar.
+> - **Page-Linked Outlines & Section Abstracts**: Builds hierarchical outlines with jump-to-page navigation, active-section highlighting, and one-click Markdown export.
+> - **Scanned PDF OCR**: Integrates MinerU OCR with persistent local caching so scanned papers are recognized once and reused.
+> - **Flexible LLM Backends**: Works with DeepSeek, OpenAI-compatible APIs, and local Ollama, including connection testing and automatic model discovery.
+
 ## Paper Outline 是什么？
 
 Paper Outline 是一个专注、轻量的 Zotero 论文阅读插件。它不提供聊天窗口，而是直接完成阅读前最耗时间的几件事：
