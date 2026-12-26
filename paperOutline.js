@@ -12,6 +12,8 @@ var PaperOutline = {
   _prefPaneID: "paper-outline-prefpane",
   _addedWindows: new Set(),
   _readerOutlineListener: null,
+  _readerTabObserver: null,
+  _readerBindings: new WeakMap(),
   _despaceToolbarListener: null,
   _despaceAnnotListener: null,
   _copyFileKeyWindows: null,
@@ -340,7 +342,7 @@ var PaperOutline = {
                   }
                 } catch (e) {}
               },
-              onCommand: () => this.runSummaryOnSelected(),
+              onCommand: (event, context) => this.runSummaryOnSelected(event, context),
             },
             {
               menuType: "menuitem",
@@ -352,7 +354,7 @@ var PaperOutline = {
                   }
                 } catch (e) {}
               },
-              onCommand: () => this.runOnSelected(),
+              onCommand: (event, context) => this.runOnSelected(event, context),
             },
             {
               menuType: "menuitem",
@@ -363,7 +365,7 @@ var PaperOutline = {
                   if (context && context.setVisible) context.setVisible(PaperOutline.pref("copyFile", true)); // 总开关
                 } catch (e) {}
               },
-              onCommand: () => PaperOutline.copySelectedFile(),
+              onCommand: (event, context) => this.copySelectedFile(event, context),
             },
           ],
         });
@@ -390,7 +392,7 @@ var PaperOutline = {
                     }
                   } catch (e) {}
                 },
-                onCommand: (event) => PaperOutline.reviveReaderFeatures(event),
+                onCommand: (event, context) => this.reviveReaderFeatures(event, context),
               },
             ],
           });
@@ -439,17 +441,17 @@ var PaperOutline = {
         const ms = doc.createXULElement("menuitem");
         ms.id = "paper-outline-summary-menuitem";
         ms.setAttribute("label", this.SUMMARY_MENU_LABEL);
-        ms.addEventListener("command", () => this.runSummaryOnSelected());
+        ms.addEventListener("command", (event) => this.runSummaryOnSelected(event, { window }));
         itemMenu.appendChild(ms);
         const mi = doc.createXULElement("menuitem");
         mi.id = "paper-outline-menuitem";
         mi.setAttribute("label", this.MENU_LABEL);
-        mi.addEventListener("command", () => this.runOnSelected());
+        mi.addEventListener("command", (event) => this.runOnSelected(event, { window }));
         itemMenu.appendChild(mi);
         const mc = doc.createXULElement("menuitem");
         mc.id = "paper-outline-copyfile-menuitem";
         mc.setAttribute("label", "📋 复制 PDF 文件");
-        mc.addEventListener("command", () => this.copySelectedFile());
+        mc.addEventListener("command", (event) => this.copySelectedFile(event, { window }));
         itemMenu.appendChild(mc);
         const onPopupShowing = () => {
           try {
@@ -537,6 +539,15 @@ var PaperOutline = {
         try {
           (Zotero.Reader._readers || []).forEach((r) => PaperOutline._injectReaderOutline(r));
         } catch (e) {}
+        // 休眠标签重新加载时会产生新的 Reader，同一窗口也可能复用原标签 ID。
+        if (this._readerTabObserver == null && Zotero.Notifier?.registerObserver) {
+          this._readerTabObserver = Zotero.Notifier.registerObserver({
+            notify: (action, type, ids) => {
+              if (this._shuttingDown || type !== "tab" || !["load", "select"].includes(action)) return;
+              for (const id of ids) this._recoverReaderTab(id);
+            },
+          }, ["tab"], "paperoutline-reader");
+        }
         this.log("reader outline listener registered");
       }
     } catch (e) {
@@ -544,7 +555,18 @@ var PaperOutline = {
     }
   },
 
+  _recoverReaderTab(id) {
+    if (!id || this._shuttingDown) return;
+    const reader = Zotero.Reader?.getByTabID?.(id);
+    if (reader?.type === "pdf" && !reader._isTabClosed) this._injectReaderOutline(reader);
+  },
+
   unregisterReaderOutline() {
+    if (this._readerTabObserver != null) {
+      try { Zotero.Notifier.unregisterObserver(this._readerTabObserver); } catch (e) {}
+      this._readerTabObserver = null;
+    }
+    this._readerBindings = new WeakMap();
     try {
       if (
         this._readerOutlineListener &&
@@ -616,7 +638,6 @@ var PaperOutline = {
           reader._poCachedPageRepairStarted = false;
         } catch (e) {}
       });
-      this._readerEnsure = null;
     } catch (e) {
       this.log("unregisterReaderOutline error: " + e);
     }
@@ -666,7 +687,38 @@ var PaperOutline = {
     if (activate) Zotero.Prefs.set("extensions.paperoutline.provider", selected, true);
   },
 
-  _getReaderReviveTargets(event) {
+  _commandWindow(event, context) {
+    return context?.window || context?.menuElem?.ownerGlobal || event?.target?.ownerGlobal ||
+      event?.target?.ownerDocument?.defaultView || event?.view || Zotero.getMainWindow?.();
+  },
+
+  _isLibraryTab(win) {
+    try {
+      const tabs = win?.Zotero_Tabs;
+      if (!tabs?.selectedID) return false;
+      if (typeof tabs.selectedIsLibrary === "boolean") return tabs.selectedIsLibrary;
+      if (typeof tabs.isLibraryTab === "function") return tabs.isLibraryTab(tabs.selectedID);
+      if (tabs.selectedType) return tabs.selectedType === "library";
+      return tabs.selectedID === "zotero-pane";
+    } catch (e) {
+      return false; // 标签页正在销毁，保留系统复制行为
+    }
+  },
+
+  _selectedItems(win, context) {
+    // 右键时的空选区也有效，不能再从另一个窗口取条目。
+    if (context?.items != null) return Array.from(context.items);
+    const pane = win ? win.ZoteroPane : Zotero.getActiveZoteroPane?.();
+    if (!pane || (win?.Zotero_Tabs && !this._isLibraryTab(win))) return [];
+    if (typeof pane.getLibraryView === "function") {
+      const view = pane.getLibraryView(win?.Zotero_Tabs?.selectedID);
+      if (!view?.loaded || !view.itemsView) return [];
+      return Array.from(view.itemsView.getSelectedItems() || []);
+    }
+    return Array.from(pane.getSelectedItems?.() || []);
+  },
+
+  _getReaderReviveTargets(event, context) {
     let readers = [];
     try {
       readers = Array.from((Zotero.Reader && Zotero.Reader._readers) || []).filter(
@@ -674,90 +726,115 @@ var PaperOutline = {
       );
     } catch (e) {}
 
-    // 独立阅读器中调用时只恢复该窗口；阅读器标签页中调用时只恢复当前 PDF。
+    const win = this._commandWindow(event, context);
+    if (!win) return [];
+    if (!win.Zotero_Tabs) {
+      return readers.filter((r) => !r.tabID && r._window === win);
+    }
+    // 文库页保留原有的全部刷新行为。阅读器页只刷新本窗口当前 PDF。
+    if (this._isLibraryTab(win)) return readers;
+    const id = win.Zotero_Tabs.selectedID;
+    if (!id) return [];
+    const current = readers.find((r) => r.tabID === id && r._window === win)
+      || Zotero.Reader?.getByTabID?.(id);
+    return current?.type === "pdf" && (!current._window || current._window === win) ? [current] : [];
+  },
+
+  // 标签菜单可从后台标签调用。先让 Zotero 加载该标签，不借用恰好在前台的 PDF。
+  async _revivePDFTab(event, context) {
+    const win = this._commandWindow(event, context);
+    const tabs = win?.Zotero_Tabs;
+    const id = context?.tabID;
+    const item = context?.items?.[0];
+    if (!tabs || !id || !item?.isPDFAttachment?.()) return 0;
     try {
-      const win = Zotero.getMainWindow && Zotero.getMainWindow();
-      const commandWindow =
-        (event && event.target && event.target.ownerGlobal) || (event && event.view) || null;
-      if (commandWindow && commandWindow !== win) {
-        const detached = readers.find(
-          (reader) => !reader.tabID && reader._window === commandWindow
-        );
-        if (detached) return [detached];
+      if (tabs.selectedID !== id) tabs.select(id);
+      for (let n = 0; n < 60; n++) {
+        if (this._shuttingDown || win.closed || tabs.selectedID !== id) return 0;
+        const reader = Zotero.Reader.getByTabID(id);
+        if (reader && !reader._isTabClosed && reader.type === "pdf" &&
+            (!reader._window || reader._window === win) && reader.itemID === item.id) {
+          return this._reviveReaders([reader], win);
+        }
+        await this._sleep(100);
       }
-      const tabID = win && win.Zotero_Tabs && win.Zotero_Tabs.selectedID;
-      const current =
-        tabID && Zotero.Reader && typeof Zotero.Reader.getByTabID === "function"
-          ? Zotero.Reader.getByTabID(tabID)
-          : null;
-      if (current && current.type === "pdf") return [current];
-    } catch (e) {}
-    return readers;
+    } catch (e) {
+      this.log("revive PDF tab: " + e);
+    }
+    this._toast("Paper Outline · 唤起失败", "请等待 PDF 加载完成后重试", win);
+    return 0;
   },
 
   async _reviveOneReader(reader, activateOutline) {
-    if (!reader || reader.type !== "pdf") return false;
-    await this._injectReaderOutline(reader);
-
-    const rw = reader._iframeWindow;
-    const doc = rw && rw.document;
-    if (!doc) return false;
-
-    try { this._injectDespaceButton({ doc, reader }); } catch (e) {}
-    try { this._injectReaderInfoPanel({ doc, reader }); } catch (e) {}
-    try { this._injectAnnotCleanButton({ doc, reader }); } catch (e) {}
-
-    if (activateOutline) {
-      try {
-        const outlineTab = doc.getElementById("viewOutline");
-        if (outlineTab && typeof outlineTab.click === "function") outlineTab.click();
-      } catch (e) {}
-    }
-
-    // Zotero 的 React 视图可能在点击标签后再次替换 DOM，分阶段补挂且保持幂等。
-    const retry = async () => {
-      try {
-        await PaperOutline._injectReaderOutline(reader);
-        const currentDoc = reader._iframeWindow && reader._iframeWindow.document;
-        if (currentDoc) {
-          PaperOutline._injectDespaceButton({ doc: currentDoc, reader });
-          PaperOutline._injectReaderInfoPanel({ doc: currentDoc, reader });
-          PaperOutline._injectAnnotCleanButton({ doc: currentDoc, reader });
-        }
-      } catch (e) {
-        PaperOutline.log("revive retry: " + e);
-      }
-    };
+    if (!reader || reader.type !== "pdf" || reader._isTabClosed) return false;
+    // 文件无法打开时 Zotero 的初始化承诺可能一直挂起。每个阅读器独立限时。
+    const timers = this._timerHost();
+    let timer;
     try {
-      rw.setTimeout(retry, 80);
-      rw.setTimeout(retry, 260);
-      rw.setTimeout(retry, 700);
-    } catch (e) {}
+      const ready = await Promise.race([
+        this._injectReaderOutline(reader).then(() => true),
+        new Promise(resolve => { timer = timers.setTimeout(() => resolve(false), 6000); }),
+      ]);
+      if (!ready) return false;
+    } finally {
+      timers.clearTimeout(timer);
+    }
+    if (this._shuttingDown || reader._isTabClosed) return false;
+    const doc = reader._iframeWindow?.document;
+    if (!doc) return false;
+    // 只有用户主动唤起当前阅读器时才打开折叠的侧栏。
+    const tabs = reader._window?.Zotero_Tabs;
+    if (activateOutline && (!tabs || tabs.selectedID === reader.tabID)) {
+      if (!doc.getElementById("sidebarContent")) {
+        // 原生按钮还会更新 Zotero 保存的窗口侧栏状态，切回该标签时继续生效。
+        const toggle = doc.getElementById("sidebarToggle");
+        if (toggle?.click) toggle.click();
+        else reader.toggleSidebar?.(true);
+      }
+      for (let n = 0; n < 25; n++) {
+        if (this._shuttingDown || reader._isTabClosed || reader._iframeWindow?.document !== doc ||
+            (tabs && tabs.selectedID !== reader.tabID)) return false;
+        const button = doc.getElementById("viewOutline");
+        if (button && doc.getElementById("sidebarContent")) {
+          // 休眠后初始显示状态可能来自另一个主窗口。即使侧栏已经可见，
+          // 也要把本窗口的阅读器状态同步为打开，避免下次切回又被关闭。
+          if (tabs?.getSidebarState?.("reader")?.open === false) {
+            tabs.updateSidebarState?.("reader", { open: true });
+          }
+          button.click();
+          this._readerBindings.get(reader)?.ensure();
+          return !!doc.getElementById("paper-outline-reader");
+        }
+        await this._sleep(80);
+      }
+      return false;
+    }
     return true;
   },
 
-  async reviveReaderFeatures(event) {
-    const readers = this._getReaderReviveTargets(event);
+  async reviveReaderFeatures(event, context) {
+    const win = this._commandWindow(event, context);
+    return this._reviveReaders(this._getReaderReviveTargets(event, context), win);
+  },
+
+  async _reviveReaders(readers, win) {
     if (!readers.length) {
-      this._toast("Paper Outline · 未找到 PDF", "请先打开一篇 PDF，再使用重新唤起功能");
+      this._toast("Paper Outline · 未找到 PDF", "请先打开一篇 PDF，再使用重新唤起功能", win);
       return 0;
     }
 
-    let revived = 0;
-    for (const reader of readers) {
-      try {
-        if (await this._reviveOneReader(reader, true)) revived++;
-      } catch (e) {
-        this.log("reviveReaderFeatures: " + e);
-      }
-    }
+    const results = await Promise.all(readers.map(async reader => {
+      try { return await this._reviveOneReader(reader, true); }
+      catch (e) { this.log("reviveReaderFeatures: " + e); return false; }
+    }));
+    const revived = results.filter(Boolean).length;
     if (revived) {
       this._toast(
         "Paper Outline · 已重新唤起",
-        revived === 1 ? "已刷新当前 PDF 的目录栏和工具按钮" : "已刷新 " + revived + " 个 PDF 阅读器"
+        revived === 1 ? "已刷新当前 PDF 的目录栏和工具按钮" : "已刷新 " + revived + " 个 PDF 阅读器", win
       );
     } else {
-      this._toast("Paper Outline · 唤起失败", "请关闭当前 PDF 标签页后重试");
+      this._toast("Paper Outline · 唤起失败", "请关闭当前 PDF 标签页后重试", win);
     }
     return revived;
   },
@@ -788,63 +865,58 @@ var PaperOutline = {
 
   async _injectReaderOutline(reader) {
     try {
-      if (!reader || reader.type !== "pdf") return;
+      if (!reader || reader.type !== "pdf" || reader._isTabClosed || this._shuttingDown) return;
       try { await reader._initPromise; } catch (e) {}
-
-      // 🔑 关键修复：注入宿主用【外层 reader.html】(reader._iframeWindow)——那才是肉眼
-      // 可见的侧栏；内层 pdf.js 侧栏被 Zotero 用 CSS 隐藏了，往那注入“成功了也看不见”。
-      const rw = reader._iframeWindow; // 外层 reader.html window（注入宿主）
-      if (!rw || !rw.document) return;
+      const rw = reader._iframeWindow;
+      if (this._shuttingDown || reader._isTabClosed || !rw || rw.closed || !rw.document) return;
       const doc = rw.document;
-
-      // 预热 pdf.js 视图（取书签/页码/跳页都靠它；用时一律走 _getReaderApp(reader) 多路径解析）
-      try {
-        const v = (reader._internalReader && reader._internalReader._lastView) || reader._lastView;
-        if (v && v.initializedPromise) await v.initializedPromise;
-        const app0 = this._getReaderApp(reader);
-        if (app0 && app0.initializedPromise) await app0.initializedPromise;
-      } catch (e) {}
+      if (!doc.addEventListener) return;
+      const previous = this._readerBindings.get(reader);
+      if (previous?.doc === doc) {
+        previous.ensure();
+        const bus = this._getReaderApp(reader)?.eventBus;
+        if (!bus || reader._poPageEventBus === bus) return;
+      }
 
       const att = this._getReaderAttachment(reader);
       const item = att && att.parentItem ? att.parentItem : att;
-
-      // 等外层侧栏内容容器就绪（最多 ~2.5s）
-      let tries = 0;
-      while (!doc.getElementById("sidebarContent") && tries < 25) {
-        await new Promise((r) => rw.setTimeout(r, 100));
-        tries++;
-      }
-
-      // 注入：仅当面板缺失时重建。Zotero 收起侧栏时可能销毁 sidebarContent，
-      // 重新展开后会创建一个全新的容器，因此每次都重新查询当前宿主，不能保存旧节点引用。
-      const ensureInjected = () => {
-        if (typeof PaperOutline === "undefined" || PaperOutline._shuttingDown) return false;
+      // 直接观察外层 reader.html。侧栏可以一直关闭，不等待它或内层 PDF 引擎才挂工具栏。
+      const alive = () => {
         try {
+          return !this._shuttingDown && !reader._isTabClosed && !rw.closed &&
+            reader._iframeWindow?.document === doc && this._readerBindings.get(reader)?.doc === doc;
+        } catch (e) { return false; }
+      };
+      const ensureInjected = () => {
+        if (!alive()) return;
+        const event = { doc, reader };
+        try {
+          if (!doc.getElementById(this.DESPACE_BTN_ID)) this._injectDespaceButton(event);
+          if (!doc.getElementById(this.READER_INFO_ID)) this._injectReaderInfoPanel(event);
+          if (!doc.getElementById(this.ANNOT_BTN_ID) && doc.getElementById("annotations")) {
+            this._injectAnnotCleanButton(event);
+          }
           const host = doc.getElementById("sidebarContent");
-          if (!host) {
-            PaperOutline.log("reader sidebar host 未找到");
-            return false;
-          }
-          if (!host.querySelector("#paper-outline-reader")) {
-            PaperOutline._renderReaderOutline(doc, host, item, reader);
+          if (!host) return;
+          const box = host.querySelector("#paper-outline-reader");
+          if (!box?.firstChild) {
+            this._renderReaderOutline(doc, host, item, reader);
           } else {
-            PaperOutline._updateReaderPanelVisibility(doc);
+            this._updateReaderPanelVisibility(doc);
           }
-          return true;
-        } catch (e3) {
-          PaperOutline.log("ensureInjected: " + e3);
-          return false;
+        } catch (e) {
+          this.log("ensure reader UI: " + e);
         }
       };
-      this._readerEnsure = ensureInjected; // 暴露给诊断
+      this._readerBindings.set(reader, { doc, ensure: ensureInjected, attachmentID: att?.id });
       ensureInjected();
       // 旧版本可能已把前置“目录/目次”页缓存成所有章节的跳转页。
       // 打开阅读器时做一次无 AI、无费用的本地页码修复，避免用户必须重新生成。
       try {
-        if (item && this._getCache(item.key) && !reader._poCachedPageRepairStarted) {
+        if (item && this._cachedOutline(item, att) && !reader._poCachedPageRepairStarted) {
           reader._poCachedPageRepairStarted = true;
-          this._repairCachedOutlinePages(item, reader, doc).catch((e) =>
-            PaperOutline.log("repairCachedOutlinePages: " + e)
+          this._repairCachedOutlinePages(item, reader).catch((e) =>
+            this.log("repairCachedOutlinePages: " + e)
           );
         }
       } catch (e2) {}
@@ -887,30 +959,37 @@ var PaperOutline = {
         reader._poSidebarClickHandler = sidebarClickHandler;
       } catch (e2) {}
 
-      // React 若重建整个侧栏宿主，旧 host 上的观察器也会一起失效。
-      // 改为观察稳定的 reader 文档，并且只在“当前 host 存在但面板缺失”时补回。
+      // 侧栏、工具栏、注释列表会各自重建。合并连续变化，避免滚动、翻页时反复创建按钮。
       try {
-        if (reader._paperOutlineObserver) {
-          try { reader._paperOutlineObserver.disconnect(); } catch (e) {}
-        }
-        const root = doc.body || doc.documentElement;
-        if (root && rw.MutationObserver) {
+        if (rw.MutationObserver && doc.documentElement) {
+          reader._paperOutlineObserver?.disconnect();
           let pending = false;
-          const mo = new rw.MutationObserver(() => {
-            if (typeof PaperOutline === "undefined" || PaperOutline._shuttingDown) return;
-            const currentHost = doc.getElementById("sidebarContent");
-            if (!currentHost || currentHost.querySelector("#paper-outline-reader") || pending) return;
+          const mo = new rw.MutationObserver((records) => {
+            if (pending || !alive()) return;
+            const changed = records.some((m) => m.type === "childList" || m.target.id === "viewOutline");
+            if (!changed) return;
             pending = true;
             rw.setTimeout(() => {
               pending = false;
               ensureInjected();
-            }, 30);
+            }, 50);
           });
-          mo.observe(root, { childList: true, subtree: true });
+          mo.observe(doc.documentElement, {
+            childList: true, subtree: true, attributes: true, attributeFilter: ["aria-selected"],
+          });
           reader._paperOutlineObserver = mo;
           reader._paperOutlineObserverDoc = doc;
         }
-      } catch (e2) {}
+      } catch (e) { this.log("reader observer: " + e); }
+
+      // pdf.js 可能晚于阅读器界面就绪，只让跳页监听等待它。
+      try {
+        const view = reader._internalReader?._lastView || reader._lastView;
+        if (view?.initializedPromise) await view.initializedPromise;
+        const app = this._getReaderApp(reader);
+        if (app?.initializedPromise) await app.initializedPromise;
+      } catch (e) {}
+      if (!alive()) return;
 
       // PDF 加载完再补一道保险（走 pdf.js eventBus）
       try {
@@ -944,7 +1023,9 @@ var PaperOutline = {
               (e && (e.pageNumber || e.pageLabel)) ||
               (app2.pdfViewer && app2.pdfViewer.currentPageNumber) ||
               1;
-            rw.setTimeout(() => PaperOutline._highlightReaderOutline(doc, parseInt(pn, 10) || 1), 30);
+            rw.setTimeout(() => {
+              if (alive()) this._highlightReaderOutline(doc, parseInt(pn, 10) || 1);
+            }, 30);
           };
           reader._poPageEventBus = eb2;
           reader._poPageChangingHandler = pageChangingHandler;
@@ -955,10 +1036,11 @@ var PaperOutline = {
       // 若该篇已有缓存目录，自动切到「大纲」标签直接显示（每个 reader 只切一次，
       // 走 reader 自身的标签点击最可靠，不打断用户后续手动切换）。
       try {
-        if (item && this._getCache(item.key) && !reader._paperOutlineSwitched) {
+        if (item && this._cachedOutline(item, att) && !reader._paperOutlineSwitched) {
           reader._paperOutlineSwitched = true;
           rw.setTimeout(() => {
             try {
+              if (!alive()) return;
               const vb = doc.getElementById("viewOutline");
               if (vb) vb.click();
             } catch (e4) {}
@@ -1011,8 +1093,15 @@ var PaperOutline = {
     );
     box.textContent = "";
 
+    // React 收起再展开侧栏会替换整个容器。重建时继续显示同一请求的进度。
+    const pending = this._readerJobs.get(reader);
+    if (pending) {
+      this._showReaderLoading(doc, box, pending.text);
+      return;
+    }
+
     const maxLevel = parseInt(this.pref("maxLevel", 0), 10) || 0;
-    let outline = item ? this._getCache(item.key) : null;
+    let outline = item ? this._cachedOutline(item, this._getReaderAttachment(reader)) : null;
     if (outline && maxLevel > 0) {
       outline = outline.filter((s) => (parseInt(s.level, 10) || 1) <= maxLevel);
     }
@@ -1077,9 +1166,9 @@ var PaperOutline = {
         tCopy.textContent = "✓ 已复制";
         const rw = reader && reader._iframeWindow;
         if (rw && rw.setTimeout) rw.setTimeout(() => { tCopy.textContent = orig; }, 1500);
-        PaperOutline._toast("Paper Outline · 已复制大纲", "已复制 Markdown 大纲（共 " + outline.length + " 节）");
+        PaperOutline._toast("Paper Outline · 已复制大纲", "已复制 Markdown 大纲（共 " + outline.length + " 节）", reader?._window);
       } catch (e) {
-        PaperOutline._toast("Paper Outline · 复制失败", String(e));
+        PaperOutline._toast("Paper Outline · 复制失败", String(e), reader?._window);
       }
     });
     bar.appendChild(tCopy);
@@ -1133,16 +1222,53 @@ var PaperOutline = {
     } catch (e) {}
   },
 
+  _readerJobs: new WeakMap(),
+
+  // 拖到新窗口会更换 tabID，但保留 reader。只访问这个阅读器当前的外层文档。
+  _readerSidebar(reader, itemID) {
+    try {
+      if (this._shuttingDown || reader._isTabClosed || reader.itemID !== itemID) return null;
+      const rw = reader._iframeWindow;
+      if (!rw || rw.closed) return null;
+      const doc = rw.document;
+      const host = doc?.getElementById("sidebarContent");
+      if (host && host.isConnected !== false) return { doc, host };
+    } catch (e) { /* 阅读器关闭时，访问已销毁的窗口也可能抛错。 */ }
+    return null;
+  },
+
   // 生成（带转圈动画 + 友好报错）：空态按钮与「重新生成」共用
   async _doGenerate(doc, host, item, reader, force) {
     const box = host.querySelector("#paper-outline-reader");
     if (!box) return;
-    const txt = this._showReaderLoading(doc, box, force ? "正在重新生成…" : "正在读取与分析…");
+    const itemID = reader.itemID;
+    const job = { text: force ? "正在重新生成…" : "正在读取与分析…" };
+    this._readerJobs.set(reader, job);
+    this._showReaderLoading(doc, box, job.text);
+    const progress = (text) => {
+      if (this._readerJobs.get(reader) !== job) return;
+      job.text = text;
+      const label = this._readerSidebar(reader, itemID)?.host.querySelector("#paper-outline-reader .po-spin-txt");
+      if (label) label.textContent = text;
+    };
+    let error;
     try {
-      await this._generateReaderOutline(item, reader, (t) => { if (txt) txt.textContent = t; }, force);
-      this._renderReaderOutline(doc, host, item, reader);
+      if (!item) throw new Error("无法定位文献条目");
+      await this._runOutlineJob(item, this._getReaderAttachment(reader),
+        () => this._generateReaderOutline(item, reader, progress, force));
     } catch (e) {
-      this._showReaderError(doc, host, box, item, reader, e);
+      error = e;
+    }
+    if (this._readerJobs.get(reader) !== job) return;
+    this._readerJobs.delete(reader);
+    const current = this._readerSidebar(reader, itemID);
+    if (!current) return;
+    if (!error || !current.host.querySelector("#paper-outline-reader")) {
+      this._renderReaderOutline(current.doc, current.host, item, reader);
+    }
+    if (error) {
+      const panel = current.host.querySelector("#paper-outline-reader");
+      if (panel) this._showReaderError(current.doc, current.host, panel, item, reader, error);
     }
   },
 
@@ -1397,8 +1523,7 @@ var PaperOutline = {
   },
 
   // 从当前选中条目解析常规文献条目（支持直接右键子 PDF 附件或标注回溯父条目）
-  _selectedRegularItems(pane) {
-    const raw = pane ? pane.getSelectedItems() : [];
+  _selectedRegularItems(raw) {
     const out = [];
     const seen = new Set();
     for (const it of raw || []) {
@@ -1425,10 +1550,9 @@ var PaperOutline = {
   },
 
   // ── 入口：处理当前选中条目 ──────────────────────────────
-  async runOnSelected() {
-    const pane = Zotero.getActiveZoteroPane();
-    const win = Zotero.getMainWindow();
-    const items = this._selectedRegularItems(pane);
+  async runOnSelected(event, context) {
+    const win = this._commandWindow(event, context);
+    const items = this._selectedRegularItems(this._selectedItems(win, context));
     if (!items.length) {
       if (win) win.alert("请先选中至少一篇文献条目。");
       return;
@@ -1440,18 +1564,19 @@ var PaperOutline = {
       return;
     }
 
-    const pw = new Zotero.ProgressWindow({ closeOnClick: false });
+    const pw = new Zotero.ProgressWindow({ window: win, closeOnClick: false });
     pw.changeHeadline("Paper Outline");
     pw.show();
 
     let ok = 0;
     for (const item of items) {
+      if (this._shuttingDown) return;
       const line = new pw.ItemProgress(
         item.getImageSrc?.() || "",
         (item.getField("title") || "(无标题)").slice(0, 40) + " …"
       );
       try {
-        await this.summarize(item, line);
+        await this.summarize(item, line, win);
         line.setProgress(100);
         ok++;
       } catch (e) {
@@ -1465,9 +1590,10 @@ var PaperOutline = {
   },
 
   // ── 单篇处理（菜单入口：生成 + 存笔记）────────────────────
-  async summarize(item, line) {
+  async summarize(item, line, win) {
     line?.setText("取 PDF 全文…");
-    const outline = await this.generateOutline(item, (t) => line?.setText(t));
+    const outline = await this.generateOutline(item, (t) => line?.setText(t), { win });
+    if (this._shuttingDown) return;
     const title = item.getField("title") || "未命名文献";
     if (this.pref("saveAsNote", false)) {
       line?.setText("写入笔记…");
@@ -1481,20 +1607,56 @@ var PaperOutline = {
     return outline;
   },
 
+  // 同一 PDF 可同时从多个窗口、菜单和自动队列发起。只有最新任务能提交完整目录。
+  _outlineJobs: new Map(),
+
+  async _runOutlineJob(item, att, generate) {
+    const key = this._itemCacheKey(att || item);
+    const job = Symbol();
+    this._outlineJobs.set(key, job);
+    try {
+      const outline = await generate();
+      if (!this._shuttingDown && this._outlineJobs.get(key) === job && outline?.length) {
+        this._setCache(key, outline);
+        // 请求期间原标签可能已经休眠并重开。只同步同一附件的阅读器。
+        for (const reader of Zotero.Reader?._readers || []) {
+          const binding = this._readerBindings.get(reader);
+          if (!att?.id || binding?.attachmentID !== att.id || this._readerJobs.has(reader)) continue;
+          const current = this._readerSidebar(reader, reader.itemID);
+          if (current && current.doc === binding.doc) {
+            try { this._renderReaderOutline(current.doc, current.host, item, reader); }
+            catch (e) { this.log("refresh cached outline: " + e); }
+          }
+        }
+      }
+      return outline;
+    } finally {
+      if (this._outlineJobs.get(key) === job) this._outlineJobs.delete(key);
+    }
+  },
+
+  async generateOutline(item, onText, opts = {}) {
+    if (!opts.att && !opts.fullText && !opts.pagedText) {
+      opts.att = await this._resolveAttachment(item, opts.win);
+      if (!opts.att) throw new Error("没有可用的 PDF 附件");
+    }
+    return this._runOutlineJob(item, opts.att, () => this._computeOutline(item, onText, opts));
+  },
+
   // ── 核心：取全文 → 长上下文单次/超长分块并发调 AI → 合并目录（菜单/面板共用）──
-  async generateOutline(item, onText, opts) {
-    opts = opts || {};
+  async _computeOutline(item, onText, opts) {
     // opts.pagedText：带「===== 第 N 页 =====」标记的全文（阅读器面板传入，用于让 AI 标页码）
     // opts.att：指定 PDF 附件（阅读器面板传入当前打开的那个，避免多 PDF 时取错）
     let fullText = opts.pagedText || opts.fullText || "";
     if (!fullText) {
-      const att = opts.att || (await this._resolveAttachment(item));
+      const att = opts.att || (await this._resolveAttachment(item, opts.reader?._window || opts.win));
       if (!att || !att.isPDFAttachment()) {
         throw new Error("没有可用的 PDF 附件");
       }
       const bundle = await this._getTextBundleForItem(att, {
         allowOCR: opts.allowOCR,
         context: opts.context || "manual",
+        win: opts.win, reader: opts.reader,
         onText,
       });
       if (bundle.pages && bundle.pages.length) {
@@ -1567,7 +1729,13 @@ var PaperOutline = {
     }
     if (!outline.length) throw new Error("AI 未返回有效目录");
 
-    this._setCache(item.key, outline); // 缓存供阅读器面板读取
+    if (opts.reader || opts.context === "auto") {
+      try {
+        await this._fillPages(item, opts.reader || null, outline, opts.pages || opts.resolvedPages, opts.att);
+      } catch (e) {
+        this.log("fillPages: " + e);
+      }
+    }
     return outline;
   },
 
@@ -1587,20 +1755,19 @@ var PaperOutline = {
   },
 
   // 解析要用哪个 PDF：1 个直接用；多个让用户选；都没有则回退 getBestAttachment
-  async _resolveAttachment(item) {
+  async _resolveAttachment(item, win) {
     const pdfs = this._pdfAttachments(item);
     if (pdfs.length === 1) return pdfs[0];
     if (pdfs.length > 1) {
-      const picked = this._pickAttachment(pdfs);
+      const picked = this._pickAttachment(pdfs, win);
       if (!picked) throw new Error("已取消选择 PDF。");
       return picked;
     }
     return await item.getBestAttachment();
   },
 
-  _pickAttachment(pdfs) {
+  _pickAttachment(pdfs, win = Zotero.getMainWindow()) {
     try {
-      const win = Zotero.getMainWindow();
       const labels = pdfs.map(
         (a, i) => i + 1 + ". " + (a.attachmentFilename || a.getField("title") || "PDF " + a.id)
       );
@@ -1621,13 +1788,13 @@ var PaperOutline = {
 
   // ── 阅读器面板专用：先读 PDF 自带书签，无则用 Zotero PDFWorker 抽全文走 AI ──────
   async _generateReaderOutline(item, reader, onText, forceAI) {
-    if (!item) throw new Error("无法定位文献条目");
+    // 在等待书签期间关闭或移动阅读器，都不能改变本次请求使用的 PDF。
+    const attachment = this._getReaderAttachment(reader);
     if (!forceAI) {
       try {
         const emb = await this._getEmbeddedOutline(reader);
         if (emb && emb.length) {
           if (onText) onText("已读取 PDF 自带书签");
-          this._setCache(item.key, emb);
           return emb;
         }
       } catch (e) {
@@ -1636,27 +1803,15 @@ var PaperOutline = {
     }
     // 用 Zotero PDFWorker 抽每页文本（CID-aware，知网/扫描双层也能读）；带页码标记喂 AI，
     // 之后再用每页文本把标题精确定位到页（见 _fillPages）。扫描件经 MinerU 解析后也会回传 pages。
-    const att = this._getReaderAttachment(reader) || (await this._resolveAttachment(item));
+    const att = attachment || (await this._resolveAttachment(item, reader?._window));
     let pages = null;
     try { pages = await this._getWorkerPages(att); } catch (e) { this.log("workerPages: " + e); }
     if (pages && !this._hasReadablePdfText(pages.join("\n"), pages.length)) pages = null;
     const pagedText =
       pages && pages.length ? pages.map((t, i) => `\n\n===== 第 ${i + 1} 页 =====\n` + t).join("") : null;
     this.log("generateReaderOutline workerPages=" + (pages ? pages.length : "无"));
-    const outlineOpts = { pagedText, att };
-    const outline = await this.generateOutline(item, onText, outlineOpts);
-    if (!pages && outlineOpts.resolvedPages && outlineOpts.resolvedPages.length) {
-      pages = outlineOpts.resolvedPages;
-    }
-    if (outline && outline.length) {
-      try {
-        await this._fillPages(item, reader, outline, pages);
-        this._setCache(item.key, outline);
-      } catch (e) {
-        this.log("fillPages: " + e);
-      }
-    }
-    return outline;
+    // _doGenerate 已在读书签前登记本次请求，不能再次登记而挤掉更新的请求。
+    return this._computeOutline(item, onText, { pagedText, pages, att, reader });
   },
 
   // 用 Zotero PDFWorker 抽全文并按换页符 \f 切成每页文本（pdf.js 读不出的知网 PDF 也能读）
@@ -1744,10 +1899,15 @@ var PaperOutline = {
     return detected;
   },
 
-  async _repairCachedOutlinePages(item, reader, doc) {
-    const cached = item && this._getCache(item.key);
+  async _repairCachedOutlinePages(item, reader) {
+    if (!item || !reader) return false;
+    const itemID = reader.itemID;
+    const att = this._getReaderAttachment(reader);
+    if (!att) return false;
+    const key = this._itemCacheKey(att);
+    if (this._outlineJobs.has(key)) return false;
+    const cached = this._cachedOutline(item, att);
     if (!cached || cached.length < 2) return false;
-    const att = this._getReaderAttachment(reader) || (await this._resolveAttachment(item));
     const pages = await this._getWorkerPages(att);
     if (!pages || pages.length < 2) return false;
     const contentsPages = this._detectPrintedContentsPages(pages, cached);
@@ -1760,25 +1920,28 @@ var PaperOutline = {
     if (badCount < Math.max(2, Math.ceil(cached.length * 0.3))) return false;
 
     const repaired = cached.map((s) => Object.assign({}, s));
-    await this._fillPages(item, reader, repaired, pages);
+    await this._fillPages(item, reader, repaired, pages, att);
     const changed = repaired.some(
       (s, i) => parseInt(s.page, 10) !== parseInt(cached[i] && cached[i].page, 10)
     );
-    if (!changed) return false;
-    this._setCache(item.key, repaired);
-    const host = doc && doc.getElementById("sidebarContent");
-    if (host) this._renderReaderOutline(doc, host, item, reader);
+    // 只修复开始时读到的那份缓存，不覆盖新生成的目录或恢复用户已清空的缓存。
+    if (!changed || this._shuttingDown || this._outlineJobs.has(key) || this._cachedOutline(item, att) !== cached) return false;
+    this._setCache(key, repaired);
+    const current = this._readerSidebar(reader, itemID);
+    if (current) this._renderReaderOutline(current.doc, current.host, item, reader);
     this.log("已自动修复旧缓存中的目录页跳转：" + item.key);
     return true;
   },
 
   // 给每个条目补页码：① 有 worker/MinerU 每页文本 → 逐页精确定位标题（优先 rawTitle 兼容英文论文）；
   // ② 拿不到则按字符偏移比例估算；③ 单调非递减 + 继承，保证每一级（含子标题）都有页码。
-  async _fillPages(item, reader, outline, pages) {
+  async _fillPages(item, reader, outline, pages, attachment) {
     const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, "");
+    // 补页码与全文提取必须使用同一个附件，自动任务也不能弹出选附件对话框。
+    let att = attachment || this._getReaderAttachment(reader);
     if (!pages) {
       try {
-        const att = this._getReaderAttachment(reader) || (await this._resolveAttachment(item));
+        if (!att) att = await item.getBestAttachment();
         pages = await this._getWorkerPages(att);
       } catch (e) {}
     }
@@ -1826,7 +1989,6 @@ var PaperOutline = {
       // —— 退化：worker 取不到（极少数）→ 按 attachmentText 字符偏移比例估算缺失的 ——
       let body = "";
       try {
-        const att = this._getReaderAttachment(reader) || (await item.getBestAttachment());
         body = norm((att && (await att.attachmentText)) || "");
       } catch (e) {}
       const app = this._getReaderApp(reader);
@@ -1909,7 +2071,7 @@ var PaperOutline = {
     return out;
   },
 
-  // ── 目录缓存（按 item.key 存进 Zotero 数据目录下的独立 JSON 文件，不再塞进偏好）──────
+  // ── 目录缓存（按文库和条目标识存进 Zotero 数据目录下的独立 JSON 文件，不再塞进偏好）──────
   // 内存里维护一份 _cache，读写都走它（同步接口不变）；写时串行原子落盘。
   _cache: {},
   _cacheLoaded: false,
@@ -1972,6 +2134,24 @@ var PaperOutline = {
     return this._cacheSaveChain;
   },
 
+  // 个人文库沿用旧缓存。群组文库的条目 key 只在各自库内唯一。
+  _itemCacheKey(item) {
+    const key = item.key || item.id || item.attachmentFilename;
+    return item.libraryID && item.libraryID !== Zotero.Libraries?.userLibraryID
+      ? item.libraryID + "_" + key : String(key);
+  },
+
+  _cachedOutline(item, att) {
+    if (!att || att === item) return this._getCache(this._itemCacheKey(item));
+    const outline = this._getCache(this._itemCacheKey(att));
+    if (outline) return outline;
+    // 旧版按父条目缓存。只有唯一 PDF 能明确对应时才沿用旧目录。
+    const legacy = this._getCache(this._itemCacheKey(item));
+    if (!legacy) return null;
+    const pdfs = this._pdfAttachments(item);
+    return pdfs.length === 1 && pdfs[0].id === att.id ? legacy : null;
+  },
+
   _getCache(key) {
     return (this._cache && this._cache[key]) || null;
   },
@@ -1990,9 +2170,10 @@ var PaperOutline = {
   },
 
   // 设置面板「清空所有目录缓存」按钮调用
-  clearAllCacheUI() {
+  clearAllCacheUI(ownerWindow) {
     try {
-      const win = Zotero.getMainWindow();
+      const win = ownerWindow || Zotero.getMainWindow();
+      if (!win || win.closed) return;
       const n = Object.keys(this._cache || {}).length;
       if (!n) {
         win.alert("当前没有已缓存的目录。");
@@ -2642,8 +2823,7 @@ var PaperOutline = {
 
     try {
       this.cancelMineruExpiryReminder();
-      const win = Zotero.getMainWindow && Zotero.getMainWindow();
-      const timerHost = win && win.setTimeout ? win : globalThis;
+      const timerHost = this._timerHost();
       const schedule = (delay) => {
         const id = timerHost.setTimeout(() => {
           showReminder();
@@ -3101,17 +3281,20 @@ var PaperOutline = {
     return results;
   },
 
-  // 延时（原生 setTimeout，避免依赖 Bluebird 延时 API）
+  // Zotero 插件作用域的计时器不会随某个主窗口关闭而失效。
+  _timerHost() {
+    if (typeof globalThis.setTimeout === "function") return globalThis;
+    try {
+      return ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    } catch (e) {
+      return Zotero.getMainWindow?.();
+    }
+  },
+
   _sleep(ms) {
     return new Promise((resolve) => {
-      try {
-        const win = typeof Zotero !== "undefined" && Zotero.getMainWindow && Zotero.getMainWindow();
-        if (win && typeof win.setTimeout === "function") {
-          win.setTimeout(resolve, ms);
-          return;
-        }
-      } catch (e) {}
-      if (typeof setTimeout === "function") setTimeout(resolve, ms);
+      const host = this._timerHost();
+      if (host?.setTimeout) host.setTimeout(resolve, ms);
       else resolve();
     });
   },
@@ -3143,12 +3326,12 @@ var PaperOutline = {
     return true;
   },
 
-  _confirmMineru(title, message) {
+  _confirmMineru(title, message, win = Zotero.getMainWindow()) {
     try {
-      return Services.prompt.confirm(Zotero.getMainWindow(), title, message);
+      return Services.prompt.confirm(win, title, message);
     } catch (e) {
       try {
-        return Zotero.getMainWindow().confirm(message);
+        return win.confirm(message);
       } catch (e2) {
         return false;
       }
@@ -3162,7 +3345,8 @@ var PaperOutline = {
       if (isAuto) return null;
       const open = this._confirmMineru(
         "扫描 PDF 需要文字识别",
-        "这份 PDF 没有可读取的文字，Paper Outline 需要先用 MinerU 识别页面内容，才能继续生成总结和目录。\n\n尚未设置 MinerU Token。是否现在打开设置？"
+        "这份 PDF 没有可读取的文字，Paper Outline 需要先用 MinerU 识别页面内容，才能继续生成总结和目录。\n\n尚未设置 MinerU Token。是否现在打开设置？",
+        opts?.reader?._window || opts?.win
       );
       if (open) await this.openSettings();
       throw new Error("扫描 PDF 需要先设置 MinerU Token。");
@@ -3173,7 +3357,8 @@ var PaperOutline = {
       if (isAuto) return null;
       const open = this._confirmMineru(
         "MinerU Token 需要更新",
-        "MinerU Token 有效期为 90 天，当前 Token 可能已到期。请重新创建后回到设置中替换。\n\n是否现在前往 MinerU？"
+        "MinerU Token 有效期为 90 天，当前 Token 可能已到期。请重新创建后回到设置中替换。\n\n是否现在前往 MinerU？",
+        opts?.reader?._window || opts?.win
       );
       if (open) this.openMineruTokenPage();
       throw new Error("MinerU Token 可能已到期，请重新创建并替换。");
@@ -3186,7 +3371,8 @@ var PaperOutline = {
       if (isAuto) return null; // 自动入库未开启自动上传时静默跳过，严禁弹阻塞确认框
       const confirmed = this._confirmMineru(
         "上传扫描 PDF 进行识别",
-        "这份 PDF 没有可读取的文字。继续后，当前 PDF 会发送至 MinerU 完成文字识别，识别结果将用于生成总结和目录。\n\n是否上传并继续？"
+        "这份 PDF 没有可读取的文字。继续后，当前 PDF 会发送至 MinerU 完成文字识别，识别结果将用于生成总结和目录。\n\n是否上传并继续？",
+        opts?.reader?._window || opts?.win
       );
       if (!confirmed) throw new Error("已取消上传扫描 PDF。");
     }
@@ -3691,9 +3877,9 @@ var PaperOutline = {
     }
   },
 
-  async clearMineruCacheUI() {
+  async clearMineruCacheUI(ownerWindow) {
     try {
-      const win = Zotero.getMainWindow();
+      const win = ownerWindow || Zotero.getMainWindow();
       const memCount = this._mineruTextCache ? this._mineruTextCache.size : 0;
       let diskFiles = [];
       const dir = this._mineruCacheDir();
@@ -3705,11 +3891,12 @@ var PaperOutline = {
         } catch (e) {}
       }
       const total = Math.max(memCount, diskFiles.length);
+      if (!win || win.closed) return;
       if (!total) {
-        if (win) win.alert("当前没有已缓存的 MinerU 识别结果。");
+        win.alert("当前没有已缓存的 MinerU 识别结果。");
         return;
       }
-      if (win && !win.confirm("已缓存 " + total + " 份扫描 PDF 的 MinerU 识别结果，确认全部清空？")) {
+      if (!win.confirm("已缓存 " + total + " 份扫描 PDF 的 MinerU 识别结果，确认全部清空？")) {
         return;
       }
       if (this._mineruTextCache) this._mineruTextCache.clear();
@@ -3722,7 +3909,7 @@ var PaperOutline = {
           }
         }
       }
-      if (win) win.alert("已清空 " + total + " 份 MinerU 识别缓存。");
+      if (!win.closed) win.alert("已清空 " + total + " 份 MinerU 识别缓存。");
     } catch (e) {
       this.log("clearMineruCacheUI: " + e);
     }
@@ -3753,7 +3940,7 @@ var PaperOutline = {
     opts = opts || {};
     if (!this._mineruTextCache) this._mineruTextCache = new Map();
     if (!this._mineruInFlight) this._mineruInFlight = new Map();
-    const cacheKey = String(att && (att.key || att.id || att.attachmentFilename));
+    const cacheKey = this._itemCacheKey(att);
     if (this._mineruTextCache.has(cacheKey)) {
       return this._mineruTextCache.get(cacheKey);
     }
@@ -4000,6 +4187,7 @@ var PaperOutline = {
       if (onText) onText("取 PDF 全文…");
       full = await this._getFullTextForItem(att, {
         context: opts.context || "manual",
+        win: opts.win, reader: opts.reader,
         onText,
       });
     }
@@ -4268,6 +4456,7 @@ var PaperOutline = {
 
   // 写入/更新总结子笔记。opts.force=true：已存在则覆盖（手动重做）；否则已存在就跳过（自动）
   async _saveSummaryNote(item, summary, opts) {
+    if (this._shuttingDown) return;
     opts = opts || {};
     const existing = this._findSummaryNote(item);
     if (existing && !opts.force) return existing;
@@ -4290,10 +4479,9 @@ var PaperOutline = {
   },
 
   // 菜单入口：对选中条目生成整篇总结并存笔记（手动：已有则覆盖）
-  async runSummaryOnSelected() {
-    const pane = Zotero.getActiveZoteroPane();
-    const win = Zotero.getMainWindow();
-    const items = this._selectedRegularItems(pane);
+  async runSummaryOnSelected(event, context) {
+    const win = this._commandWindow(event, context);
+    const items = this._selectedRegularItems(this._selectedItems(win, context));
     if (!items.length) {
       if (win) win.alert("请先选中至少一篇文献条目。");
       return;
@@ -4302,18 +4490,20 @@ var PaperOutline = {
       if (win) win.alert("尚未填写 API Key。请到 设置 → Paper Outline 里填写。");
       return;
     }
-    const pw = new Zotero.ProgressWindow({ closeOnClick: false });
+    const pw = new Zotero.ProgressWindow({ window: win, closeOnClick: false });
     pw.changeHeadline("Paper Outline · 整篇总结");
     pw.show();
     let ok = 0;
     for (const item of items) {
+      if (this._shuttingDown) return;
       const line = new pw.ItemProgress(
         item.getImageSrc?.() || "",
         (item.getField("title") || "(无标题)").slice(0, 40) + " …"
       );
       try {
         const meta = {};
-        const summary = await this.generateSummary(item, (t) => line.setText(t), { meta });
+        const summary = await this.generateSummary(item, (t) => line.setText(t), { meta, win });
+        if (this._shuttingDown) return;
         await this._saveSummaryNote(item, summary, { force: true, meta });
         line.setText("已写入总结笔记");
         line.setProgress(100);
@@ -4341,21 +4531,15 @@ var PaperOutline = {
       pages && pages.length
         ? pages.map((t, i) => `\n\n===== 第 ${i + 1} 页 =====\n` + t).join("")
         : null;
-    const outline = await this.generateOutline(item, onText, {
+    const key = this._itemCacheKey(att);
+    if (this._outlineJobs.has(key) || this._cachedOutline(item, att)) return null;
+    return this.generateOutline(item, onText, {
       pagedText,
+      pages,
       fullText: bundle && bundle.text,
       att,
       context: "auto",
     });
-    if (outline && outline.length) {
-      try {
-        await this._fillPages(item, null, outline, pages);
-        this._setCache(item.key, outline);
-      } catch (e) {
-        this.log("_buildOutlineAuto fillPages: " + e);
-      }
-    }
-    return outline;
   },
 
   // ════════════════════════════════════════════════════════════════
@@ -4475,11 +4659,9 @@ var PaperOutline = {
 
     // 先检查总结笔记与目录缓存是否均已存在，已存在直接跳过，避免浪费 PDF 解析与 OCR
     const needSummary = wantSummary && !this._findSummaryNote(item);
-    const needOutline = wantOutline && !this._getCache(item.key);
-    if (!needSummary && !needOutline) return;
-
     const att = await this._bestPdf(item);
-    if (!att) return; // 没 PDF（可能还没下完）→ 等下次（再加 PDF 会再触发）
+    const needOutline = wantOutline && att && !this._cachedOutline(item, att);
+    if (!att || (!needSummary && !needOutline)) return;
 
     // 等正文就绪：刚入库时文件可能还在写入/抽取，重试几次；单次抽取 bundle 供总结与目录共用
     let bundle = null;
@@ -4505,6 +4687,7 @@ var PaperOutline = {
           context: "auto",
           meta,
         });
+        if (this._shuttingDown) return;
         await this._saveSummaryNote(item, summary, { meta });
         did.push("总结");
       } catch (e) {
@@ -4581,7 +4764,7 @@ var PaperOutline = {
     try {
       const text = this._getReaderInfoText(reader);
       if (!text) {
-        this._toast("文献信息 · 无法复制", "当前 PDF 没有可用的题名、作者或年份");
+        this._toast("文献信息 · 无法复制", "当前 PDF 没有可用的题名、作者或年份", reader?._window);
         return "";
       }
       const UI = Zotero.Utilities && Zotero.Utilities.Internal;
@@ -4589,11 +4772,11 @@ var PaperOutline = {
         throw new Error("剪贴板接口不可用");
       }
       UI.copyTextToClipboard(text);
-      this._toast("文献信息 · 已复制", text);
+      this._toast("文献信息 · 已复制", text, reader?._window);
       return text;
     } catch (e) {
       this.log("copyReaderInfo: " + e);
-      this._toast("文献信息 · 复制失败", String(e));
+      this._toast("文献信息 · 复制失败", String(e), reader?._window);
       return "";
     }
   },
@@ -4637,15 +4820,15 @@ var PaperOutline = {
     if (action === "copy-info") {
       this.copyReaderInfo(reader);
     } else if (action === "copy-pdf") {
-      this.copyAttachmentFile(this._getReaderAttachment(reader));
+      this.copyAttachmentFile(this._getReaderAttachment(reader), reader?._window);
     }
   },
 
   _ensureReaderInfoEventRouter(doc) {
     if (!doc || typeof doc.addEventListener !== "function" || doc.__paperOutlineReaderInfoRouter) return;
     const root = doc.defaultView && typeof doc.defaultView.addEventListener === "function" ? doc.defaultView : doc;
-    const onMouseDown = (event) => PaperOutline._handleReaderInfoAction(event, doc, "mousedown");
-    const onClick = (event) => PaperOutline._handleReaderInfoAction(event, doc, "click");
+    const onMouseDown = (event) => !this._shuttingDown && this._handleReaderInfoAction(event, doc, "mousedown");
+    const onClick = (event) => !this._shuttingDown && this._handleReaderInfoAction(event, doc, "click");
     root.addEventListener("mousedown", onMouseDown, true);
     root.addEventListener("click", onClick, true);
     doc.__paperOutlineReaderInfoRouter = { root, onMouseDown, onClick };
@@ -4903,39 +5086,40 @@ var PaperOutline = {
   },
 
   // 顶部小提示（复用 Zotero ProgressWindow）
-  _toast(title, desc) {
+  _toast(title, desc, win) {
     try {
-      const pw = new Zotero.ProgressWindow();
+      if (win?.closed || this._shuttingDown) return;
+      const pw = new Zotero.ProgressWindow({ window: win });
       pw.changeHeadline(title);
       pw.show();
       if (desc) pw.addDescription(desc);
       pw.startCloseTimer(2500);
     } catch (e) {}
   },
-  _despaceToast(headline, desc) { this._toast("去除文字空格 · " + headline, desc); },
-  _cfToast(headline, desc) { this._toast("复制 PDF 文件 · " + headline, desc); },
+  _despaceToast(headline, desc, win) { this._toast("去除文字空格 · " + headline, desc, win); },
+  _cfToast(headline, desc, win) { this._toast("复制 PDF 文件 · " + headline, desc, win); },
 
   // 方案A 动作：读剪贴板 → 清理 → 写回
-  cleanClipboardSpaces() {
+  cleanClipboardSpaces(win) {
     try {
       const UI = Zotero.Utilities.Internal;
       let txt = UI.getClipboard("text/plain");
       if (txt == null) { try { txt = UI.getClipboard("text/unicode"); } catch (e) {} }
       if (txt == null || txt === "") {
-        this._despaceToast("剪贴板为空", "请先复制文字，再点这个图标");
+        this._despaceToast("剪贴板为空", "请先复制文字，再点这个图标", win);
         return;
       }
       const cleaned = this.cleanSpaces(txt);
       if (cleaned === txt) {
-        this._despaceToast("无需处理", "没有发现多余空格");
+        this._despaceToast("无需处理", "没有发现多余空格", win);
         return;
       }
       UI.copyTextToClipboard(cleaned);
       const removed = txt.length - cleaned.length;
-      this._despaceToast("已清理", "去掉了 " + removed + " 处空白，直接粘贴即可");
+      this._despaceToast("已清理", "去掉了 " + removed + " 处空白，直接粘贴即可", win);
     } catch (e) {
       this.log("cleanClipboardSpaces: " + e);
-      this._despaceToast("出错", String(e));
+      this._despaceToast("出错", String(e), win);
     }
   },
 
@@ -4954,7 +5138,7 @@ var PaperOutline = {
   },
 
   // 造一个工具栏按钮：新版粉色小猫图标（安全 DOM 构造，不使用 innerHTML）
-  _makeDespaceButton(doc) {
+  _makeDespaceButton(doc, reader) {
     const btn = this._makeHtmlEl(doc, "button");
     btn.id = this.DESPACE_BTN_ID;
     btn.className = "toolbar-button";
@@ -4963,7 +5147,8 @@ var PaperOutline = {
     btn.appendChild(this._makeCatIconElement(doc, 20));
     btn.addEventListener("click", (e) => {
       try { e.preventDefault(); e.stopPropagation(); } catch (er) {}
-      PaperOutline.cleanClipboardSpaces();
+      // Zotero 11 拖出标签页会保留按钮，点击时再读取阅读器所在窗口。
+      PaperOutline.cleanClipboardSpaces(reader?._window);
     });
     return btn;
   },
@@ -4980,16 +5165,16 @@ var PaperOutline = {
       // 已在中间组最前 → 稳定，别动（React 重渲后本监听会再触发、自动补回）
       if (existing && existing.parentNode === center && center.firstElementChild === existing) return;
       if (existing) { existing.remove(); existing = null; } // 位置不对就先摘掉再放
-      center.insertBefore(this._makeDespaceButton(doc), center.firstChild); // 放中间组最前
+      center.insertBefore(this._makeDespaceButton(doc, event.reader), center.firstChild); // 放中间组最前
       return;
     }
     // 中间组还没渲染：先临时放页码后；下次 .center 出现会被上面分支归位
     if (existing) return;
     const anchor = doc.getElementById("numPages") || doc.getElementById("pageNumber");
     if (anchor && anchor.parentNode) {
-      anchor.parentNode.insertBefore(this._makeDespaceButton(doc), anchor.nextSibling);
+      anchor.parentNode.insertBefore(this._makeDespaceButton(doc, event.reader), anchor.nextSibling);
     } else if (typeof event.append === "function") {
-      event.append(this._makeDespaceButton(doc));
+      event.append(this._makeDespaceButton(doc, event.reader));
     }
   },
 
@@ -4998,12 +5183,12 @@ var PaperOutline = {
     try {
       const att = this._getReaderAttachment(reader);
       if (!att || typeof att.getAnnotations !== "function") {
-        this._despaceToast("没找到标注", "请在打开的 PDF 阅读器里使用");
+        this._despaceToast("没找到标注", "请在打开的 PDF 阅读器里使用", reader?._window);
         return;
       }
       let annots = [];
       try { annots = att.getAnnotations() || []; } catch (e) { this.log("getAnnotations: " + e); }
-      if (!annots.length) { this._despaceToast("没有标注", "本 PDF 暂无标注"); return; }
+      if (!annots.length) { this._despaceToast("没有标注", "本 PDF 暂无标注", reader?._window); return; }
       // 预扫：算出哪些需要改（只改真的有多余空格的）
       const targets = [];
       for (const a of annots) {
@@ -5019,7 +5204,7 @@ var PaperOutline = {
         }
         if (nt != null || nc != null) targets.push({ a, nt, nc });
       }
-      if (!targets.length) { this._despaceToast("无需处理", "标注里没有多余空格"); return; }
+      if (!targets.length) { this._despaceToast("无需处理", "标注里没有多余空格", reader?._window); return; }
       let n = 0;
       for (const t of targets) {
         try {
@@ -5029,10 +5214,10 @@ var PaperOutline = {
           n++;
         } catch (e) { this.log("clean annot save: " + e); }
       }
-      this._despaceToast("标注已清理", "处理了 " + n + " / " + targets.length + " 条标注");
+      this._despaceToast("标注已清理", "处理了 " + n + " / " + targets.length + " 条标注", reader?._window);
     } catch (e) {
       this.log("cleanAllAnnotations: " + e);
-      this._despaceToast("出错", String(e));
+      this._despaceToast("出错", String(e), reader?._window);
     }
   },
 
@@ -5143,7 +5328,7 @@ var PaperOutline = {
 
   // ════════════════════════════════════════════════════════════════
   //  复制 PDF 文件到剪贴板（可直接粘贴到资源管理器/邮件/聊天）
-  //  入口：文库右键、文库 Ctrl+C(选中文件附件时)、阅读器右键、阅读器 Ctrl+C(无选中文字时)
+  //  入口：文库右键、文库 Ctrl+C、阅读器标签页右键、阅读器工具栏
   // ════════════════════════════════════════════════════════════════
   COPYFILE_MENU_ID: "paper-outline-copyfile-menu",
 
@@ -5324,24 +5509,24 @@ var PaperOutline = {
   },
 
   // 把一个条目对应的 PDF 文件复制到剪贴板（单文件）
-  async copyAttachmentFile(itemOrAtt) {
+  async copyAttachmentFile(itemOrAtt, win) {
     try {
       const att = await this._resolveFileAttachment(itemOrAtt);
-      if (!att) { this._cfToast("没有可复制的文件", "该条目没有本地 PDF/文件附件"); return; }
+      if (!att) { this._cfToast("没有可复制的文件", "该条目没有本地 PDF/文件附件", win); return; }
       let path = null;
       try { path = att.getFilePath(); } catch (e) {}
       if (!path) { try { path = await att.getFilePathAsync(); } catch (e) {} }
-      if (!path) { this._cfToast("文件未找到", "附件可能未下载或已丢失"); return; }
-      try { if (!(await IOUtils.exists(path))) { this._cfToast("文件不存在", String(path)); return; } } catch (e) {}
+      if (!path) { this._cfToast("文件未找到", "附件可能未下载或已丢失", win); return; }
+      try { if (!(await IOUtils.exists(path))) { this._cfToast("文件不存在", String(path), win); return; } } catch (e) {}
       this._putFileOnClipboard(path);
-      this._cfToast("已复制文件", (att.attachmentFilename || this._fileBaseName(path)) + " · 可粘贴到文件夹/邮件/聊天");
+      this._cfToast("已复制文件", (att.attachmentFilename || this._fileBaseName(path)) + " · 可粘贴到文件夹/邮件/聊天", win);
     } catch (e) {
       this.log("copyAttachmentFile: " + e);
-      this._cfToast("复制失败", String(e));
+      this._cfToast("复制失败", String(e), win);
     }
   },
 
-  async copyAttachmentFiles(items) {
+  async copyAttachmentFiles(items, win) {
     try {
       const paths = [];
       let skipped = 0;
@@ -5368,7 +5553,7 @@ var PaperOutline = {
         }
       }
       if (!uniquePaths.length) {
-        this._cfToast("没有可复制的文件", "所选条目没有已下载到本地的 PDF/文件附件");
+        this._cfToast("没有可复制的文件", "所选条目没有已下载到本地的 PDF/文件附件", win);
         return;
       }
       if (uniquePaths.length === 1) {
@@ -5376,7 +5561,7 @@ var PaperOutline = {
         const detail = this._fileBaseName(uniquePaths[0]) +
           (skipped ? " · 另有 " + skipped + " 篇没有本地文件" : "") +
           " · 可粘贴到文件夹/邮件/聊天";
-        this._cfToast("已复制 1 份文件", detail);
+        this._cfToast("已复制 1 份文件", detail, win);
         return;
       }
 
@@ -5384,20 +5569,20 @@ var PaperOutline = {
       const detail = uniquePaths.length + " 份文件已写入剪贴板" +
         (skipped ? " · 跳过 " + skipped + " 篇无本地文件的条目" : "") +
         " · 可一次粘贴";
-      this._cfToast("批量复制成功", detail);
+      this._cfToast("批量复制成功", detail, win);
     } catch (e) {
       this.log("copyAttachmentFiles: " + e);
-      this._cfToast("批量复制失败", String((e && e.message) || e));
+      this._cfToast("批量复制失败", String((e && e.message) || e), win);
     }
   },
 
   // 文库右键菜单调用：单选和多选共用同一条复制流程
-  async copySelectedFile() {
+  async copySelectedFile(event, context) {
     try {
-      const zp = Zotero.getActiveZoteroPane && Zotero.getActiveZoteroPane();
-      const items = (zp && zp.getSelectedItems) ? zp.getSelectedItems() : [];
-      if (!items || !items.length) { this._cfToast("未选中条目", "请先选中文献或其 PDF 附件"); return; }
-      await this.copyAttachmentFiles(items);
+      const win = this._commandWindow(event, context);
+      const items = this._selectedItems(win, context);
+      if (!items.length) { this._cfToast("未选中条目", "请先选中文献或其 PDF 附件", win); return; }
+      await this.copyAttachmentFiles(items, win);
     } catch (e) { this.log("copySelectedFile: " + e); }
   },
 
@@ -5422,16 +5607,12 @@ var PaperOutline = {
       if (!PaperOutline.pref("copyFile", true)) return; // 总开关关 → 放行 Zotero 默认
       // 🔑 只在「文库」标签激活时接管 Ctrl+C；阅读器(或其它)标签激活时一律放行，
       //    否则会把阅读器里"复制选中文字"误劫持成"复制 PDF 文件"。
-      try {
-        const tabs = win.Zotero_Tabs;
-        if (tabs && tabs.selectedID && tabs.selectedID !== "zotero-pane") return;
-      } catch (e2) {}
-      const t = e.target;
-      const tag = t && t.tagName && String(t.tagName).toLowerCase();
-      if (tag === "input" || tag === "textarea" || (t && t.isContentEditable)) return; // 输入框里不拦
-      const zp = win.ZoteroPane || (Zotero.getActiveZoteroPane && Zotero.getActiveZoteroPane());
-      if (!zp || !zp.getSelectedItems) return;
-      const items = zp.getSelectedItems();
+      if (e.defaultPrevented || !PaperOutline._isLibraryTab(win)) return;
+      // 搜索框等控件会把输入事件的 target 重定向到外层组件。
+      const t = e.composedPath?.()[0] || e.target;
+      const tag = String(t?.localName || t?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "search-textbox" || t?.isContentEditable) return;
+      const items = PaperOutline._selectedItems(win);
       if (!items || !items.length) return;
       const hasFile = items.some((it) =>
         (it.isFileAttachment && it.isFileAttachment()) ||
@@ -5439,7 +5620,7 @@ var PaperOutline = {
       );
       if (!hasFile) return; // 没有可复制的文件 → 放行 Zotero 默认
       e.preventDefault(); e.stopPropagation();
-      PaperOutline.copyAttachmentFiles(items);
+      PaperOutline.copyAttachmentFiles(items, win);
     } catch (err) { PaperOutline.log("_onLibraryCopyKey: " + err); }
   },
 
@@ -5471,11 +5652,11 @@ var PaperOutline = {
 
   registerCopyFile() {
     try {
-      // ① 阅读器「标签」右键菜单（main/tab）—— 在标签栏上右键标签即可复制其 PDF 文件
+      // ① PDF 标签页右键。唤起入口不依赖阅读器内的按钮，也不受复制开关影响。
       //    （文库右键的「复制 PDF 文件」已并入 registerMenu 的条目菜单里）
       if (Zotero.MenuManager && typeof Zotero.MenuManager.registerMenu === "function") {
         try {
-          Zotero.MenuManager.registerMenu({
+          this._tabMenuID = Zotero.MenuManager.registerMenu({
             menuID: this.COPYFILE_MENU_ID,
             pluginID: this.id,
             target: "main/tab",
@@ -5491,11 +5672,20 @@ var PaperOutline = {
                 } catch (e) {}
               },
               onCommand: (event, context) => {
-                try { const it = context && context.items && context.items[0]; PaperOutline.copyAttachmentFile(it); } catch (e) {}
+                const it = context?.items?.[0];
+                if (it) return this.copyAttachmentFile(it, this._commandWindow(event, context));
               },
+            }, {
+              menuType: "menuitem",
+              label: this.REVIVE_MENU_LABEL,
+              onShowing: (event, context) => {
+                context.menuElem?.setAttribute("label", this.REVIVE_MENU_LABEL);
+                context.setVisible(!!(context.tabID && context.items?.[0]?.isPDFAttachment?.()));
+              },
+              onCommand: (event, context) => this._revivePDFTab(event, context),
             }],
-          });
-        } catch (e) { this.log("copyfile tab menu: " + e); }
+          }) || this.COPYFILE_MENU_ID;
+        } catch (e) { this.log("PDF tab menu: " + e); }
       }
       // （阅读器内右键/Ctrl+C 复制已按需求移除，防与阅读器自身复制冲突；保留「标签右键」与「文库」）
       // ② 所有已打开的文库主窗口 Ctrl+C（后续新开窗口由 onMainWindowLoad 绑定）
@@ -5517,9 +5707,10 @@ var PaperOutline = {
   unregisterCopyFile() {
     try {
       if (Zotero.MenuManager && typeof Zotero.MenuManager.unregisterMenu === "function") {
-        try { Zotero.MenuManager.unregisterMenu(this.COPYFILE_MENU_ID); } catch (e) {}
+        if (this._tabMenuID) Zotero.MenuManager.unregisterMenu(this._tabMenuID);
       }
     } catch (e) {}
+    this._tabMenuID = null;
     try {
       if (this._copyFileKeyWindows) {
         for (const win of [...this._copyFileKeyWindows.keys()]) {

@@ -981,7 +981,7 @@
     clearMineruCache() {
       const api = getCoreAPI();
       if (api && typeof api.clearMineruCacheUI === "function") {
-        return api.clearMineruCacheUI();
+        return api.clearMineruCacheUI(window);
       } else {
         window.alert("当前版本未检测到扫描 OCR 缓存清理接口，请重启 Zotero 后再试。");
       }

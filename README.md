@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/DrinkTea905/zotero-paper-outline/releases/latest"><img src="https://img.shields.io/github/v/release/DrinkTea905/zotero-paper-outline?logo=github&label=release" alt="latest release"></a>
-  <img src="https://img.shields.io/badge/Zotero-7%20|%208%20|%209%20|%2010-cc2936?logo=zotero&logoColor=white" alt="Zotero 7|8|9|10">
+  <img src="https://img.shields.io/badge/Zotero-7%20|%208%20|%209%20|%2010%20|%2011-cc2936?logo=zotero&logoColor=white" alt="Zotero 7|8|9|10|11">
   <a href="https://github.com/DrinkTea905/zotero-paper-outline/releases"><img src="https://img.shields.io/github/downloads/DrinkTea905/zotero-paper-outline/total?logo=github&label=downloads" alt="downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/DrinkTea905/zotero-paper-outline" alt="license"></a>
   <img src="https://img.shields.io/github/stars/DrinkTea905/zotero-paper-outline?style=social" alt="stars">
@@ -23,7 +23,7 @@
 <p align="center">
   <a href="https://github.com/DrinkTea905/zotero-paper-outline/releases/latest"><strong>下载安装</strong></a>
   ·
-  <a href="#v180-新增亮点">v1.8.0 亮点</a>
+  <a href="#恢复阅读器界面">恢复阅读器界面</a>
   ·
   <a href="#功能介绍">功能介绍</a>
   ·
@@ -36,7 +36,7 @@
 
 > **English Overview**
 >
-> **Paper Outline** is an open-source Zotero plugin (Zotero 7 / 8 / 9 / 10, MIT license) that turns imported PDFs into structured paper summaries and clickable, page-linked section outlines directly inside Zotero Reader.
+> **Paper Outline** is an open-source Zotero plugin (Zotero 7 / 8 / 9 / 10 / 11, MIT license) that turns imported PDFs into structured paper summaries and clickable, page-linked section outlines directly inside Zotero Reader.
 >
 > - **Auto & On-Demand Processing**: Runs automatically when papers are added to Zotero, or manually from the item menu and reader sidebar.
 > - **Page-Linked Outlines & Section Abstracts**: Builds hierarchical outlines with jump-to-page navigation, active-section highlighting, and one-click Markdown export.
@@ -52,19 +52,11 @@ Paper Outline 是一个专注、轻量的 Zotero 论文阅读插件。它不提�
 - 点击目录直接跳到正文对应位置，翻页时自动高亮当前章节，并支持展开摘要与复制 Markdown；
 - 遇到只有页面图片的扫描 PDF，可使用 MinerU 识别文字并持久化缓存，避免重复上传识别；
 - 新文献进入 Zotero 后自动处理，也可以按需手动生成；
-- 阅读器中的插件界面意外消失时，可从菜单一键重新唤起，无需重启 Zotero；
+- 切回 PDF 标签页或重新打开侧栏时，插件会自动补回缺失的大纲和工具按钮；
 - 阅读器工具栏提供「复制信息」和「复制 PDF」双快捷按钮，一键复制“题名 - 作者 - 年份”或当前 PDF 文件；
 - 把连接测试、一键拉取与自动追新模型、PDF 文件复制和中文空格清理等高频操作集中到一个插件里。
 
-兼容 **Zotero 7 / 8 / 9 / 10**，免费开源。
-
-## v1.8.0 新增亮点
-
-- **模型自动追新防失效 + 设置页一键「拉取模型」**：模型栏留空时自动识别服务商最新可用模型，遇到模型下线或更名时自动刷新追新；设置页新增一键「拉取模型」，直接获取并选择当前可用模型，告别手动查文档和抄写模型 ID。
-- **长上下文免切块与参考文献裁剪**：面向长上下文模型优先整篇直读、减少不必要的分段切块，并自动裁剪文末参考文献等低信息密度内容，把上下文预算留给核心正文，提升总结完整度与目录准确度。
-- **多学科总结模板**：内置多学科论文总结模板，可按研究领域一键切换关注维度，也支持自定义提示词与一键恢复默认。
-- **阅读器大纲摘要展开与 Markdown 复制**：左侧大纲栏支持展开/收起逐节摘要，并支持一键复制完整层级目录与摘要为 Markdown，方便直接整理到外部笔记或写作草稿。
-- **扫描 PDF 识别缓存持久化与自动处理优化**：MinerU 识别结果持久化缓存到本地，重做目录或总结时无需重复上传与重复消耗额度；同时优化入库自动处理队列调度与异常恢复体验。
+兼容 **Zotero 7 / 8 / 9 / 10 / 11**，免费开源。
 
 ## 功能介绍
 
@@ -247,9 +239,13 @@ API URL、API Key 和模型名称会按服务商分别保存在本机；切换�
 - 点击目录条目即可跳到相应正文页；
 - 工具栏中的「复制信息」按钮可直接复制“题名 - 作者 - 年份”，「复制 PDF」按钮可直接复制当前 PDF 文件。
 
-### 阅读器里的插件界面突然消失
+### 恢复阅读器界面
 
-在 Zotero 主窗口点击 **工具 → 重新唤起 Paper Outline**。如果 PDF 在独立阅读器窗口中打开，也可以点击 **查看 → 重新唤起 Paper Outline**。插件会重新挂载当前 PDF 的目录栏和工具按钮，不会重新调用 AI，也不会清除已有目录。
+Zotero 可能会暂时卸载闲置的 PDF 标签页以节省内存。切回标签页时，Paper Outline 会检查并补回缺失的大纲和工具按钮。自动恢复不会展开你主动收起的侧栏。
+
+如果界面仍未恢复，右键点击顶部的 **PDF 标签页**，选择 **重新唤起 Paper Outline**。插件会切换到这篇 PDF 并打开大纲栏。这个操作使用本地缓存，不会调用 AI。若当前版本没有标签页菜单入口，也可以在打开 PDF 后从「工具」或「查看」菜单中选择同名命令。
+
+在 Zotero 11 中，可以用多个文库标签页分别选择文献。等待生成期间切换窗口或标签页，总结和目录仍归属于发起任务时选中的文献。
 
 ## 常见问题
 

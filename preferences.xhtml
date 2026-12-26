@@ -418,7 +418,7 @@
             </html:div>
             <html:div class="paper-outline-danger-actions">
               <button label="清空目录缓存"
-                      oncommand="Zotero.PaperOutlineGPT &amp;&amp; Zotero.PaperOutlineGPT.clearAllCacheUI()"/>
+                      oncommand="Zotero.PaperOutlineGPT &amp;&amp; Zotero.PaperOutlineGPT.clearAllCacheUI(window)"/>
               <button id="po-clear-mineru-cache-btn"
                       label="清除扫描 OCR 缓存"
                       oncommand="window.PaperOutlinePrefsUI.clearMineruCache()"/>
@@ -447,7 +447,7 @@
             <html:li><html:strong>自动与手动生成</html:strong>：保持「自动处理」开启，文献入库自动生成；也可在文库中右键选择「AI 整篇总结」或「AI 生成目录」，或在阅读器左侧大纲栏手动触发。</html:li>
             <html:li><html:strong>多学科总结模板</html:strong>：在「生成偏好 → 提示词模板」中可一键切换通用学术、人文社科 / 法学、理工 / 实验实证、极简速览 4 套预设；总结笔记顶部会自动记录本次实际调用的模型名称。</html:li>
             <html:li><html:strong>大纲摘要展开与顶部快捷工具</html:strong>：阅读器大纲栏支持点击展开/收起各章节核心摘要；顶部工具栏支持一键复制文献信息、复制 PDF 文件及清理中文复制空格。</html:li>
-            <html:li><html:strong>重新唤起 Paper Outline</html:strong>：若阅读器切换标签后大纲栏或工具按钮未出现，可在 Zotero 顶部「工具」菜单或阅读器「视图」菜单点击「重新唤起 Paper Outline」。</html:li>
+            <html:li><html:strong>恢复阅读器界面</html:strong>　切回 PDF 标签页或重新打开侧栏时，插件会自动补回缺失的界面。若仍未恢复，在支持标签页菜单的版本中右键点击顶部的 PDF 标签页，选择「重新唤起 Paper Outline」打开该篇大纲。也可从「工具」或「查看」菜单唤起。恢复不会重新调用 AI。</html:li>
           </html:ul>
 
           <html:h3>没有生成结果？</html:h3>

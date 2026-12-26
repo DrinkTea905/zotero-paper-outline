@@ -3,13 +3,13 @@
     "paper-outline@example.com": {
       "updates": [
         {
-          "version": "1.8.2",
-          "update_link": "https://github.com/DrinkTea905/zotero-paper-outline/releases/download/v1.8.2/paper-outline-gpt.xpi",
-          "update_hash": "sha256:f34ee7b711b7609685ebb4c8de906df9de713cc981ced5dbb1f14ef8b4ee3dc0",
+          "version": "1.9.0",
+          "update_link": "https://github.com/DrinkTea905/zotero-paper-outline/releases/download/v1.9.0/paper-outline-gpt.xpi",
+          "update_hash": "sha256:09ac4037040c55405773cae532ba8d6962e0a45fc59be89c85e69e8f33f85477",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",
-              "strict_max_version": "10.*"
+              "strict_max_version": "11.*"
             }
           }
         }

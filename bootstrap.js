@@ -39,7 +39,7 @@ async function startup({ id, version, rootURI }) {
     PaperOutline.log("PreferencePanes.register 失败（不影响主功能）: " + e);
   }
 
-  // 注册右键菜单（Zotero 8/9 走 MenuManager，自动覆盖所有窗口）
+  // 注册右键菜单（Zotero 8+ 走 MenuManager，自动覆盖所有窗口）
   PaperOutline.registerMenu();
   // 注入阅读器左侧「大纲」栏（DOM 注入 reader iframe）
   PaperOutline.registerReaderOutline();
